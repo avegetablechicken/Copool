@@ -508,15 +508,18 @@ impl<A: Adapter> ProviderRegistry for Registry<'_, A> {
                 .iter()
                 .find(|p| p.as_ref().id == id)
                 .map_or(Kind::Sub2api, |p| p.as_ref().kind);
-            self.forget(id).await?;
             // A CLIProxyAPI provider leaves every pool; their records of it
-            // go as they are next read (`load`), or now (`forget`).
+            // go as they are next read (`load`), or now (`forget`). It leaves
+            // the shared list first: a card edit meanwhile keeps a record
+            // only of one still listed, so none is written back after this
+            // pool's went.
             if kind == Kind::CliProxyApi {
                 self.app.edit_cliproxyapi_providers(|all| {
                     all.retain(|s| s.id != id);
                     Ok(())
                 })?;
             }
+            self.forget(id).await?;
             // Off the async threads: the credential store may wait for the
             // user to allow it.
             let secrets = self.app.secrets.clone();
