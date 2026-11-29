@@ -1658,6 +1658,33 @@ mod tests {
         assert_eq!(store.providers[0].name, "Later");
     }
 
+    // Codex is on the CLIProxyAPI provider its server lists, never on a
+    // record of one it no longer lists by the same name.
+    #[tokio::test]
+    async fn codex_uses_the_cliproxyapi_provider_its_server_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = open(dir.path());
+        let saved = app
+            .save_cliproxyapi_provider(json!({"name": "Relay",
+                "adminBaseURL": "http://cpa.example.com:8317", "password": "one",
+                "apiKeyVariable": "CPA_KEY", "baseURL": ""}))
+            .await
+            .unwrap();
+        let id = saved["id"].as_str().unwrap().to_owned();
+        std::fs::write(
+            dir.path().join("codex/config.toml"),
+            "model_provider = \"Relay\"\n[model_providers.Relay]\nbase_url = \"http://cpa.example.com:8317/v1\"\n",
+        )
+        .unwrap();
+        let path = dir.path().join("data").join(crate::codex::FILE);
+        let mut store: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut stale = store["providers"][0].clone();
+        stale["id"] = json!("stale");
+        store["providers"].as_array_mut().unwrap().insert(0, stale);
+        std::fs::write(&path, serde_json::to_vec(&store).unwrap()).unwrap();
+        assert_eq!(app.codex_provider_in_use().unwrap(), Some(id));
+    }
+
     #[test]
     fn addresses_lose_their_suffix_and_a_proxy_names_its_upstream() {
         assert_eq!(

@@ -37,10 +37,14 @@ impl Application {
         if selected.is_official() {
             return Ok(None);
         }
-        Ok(codex_providers(&self.paths)?
+        // The registry's providers, as their cards are named: a CLIProxyAPI
+        // record its server no longer lists is none of them.
+        Ok(self
+            .registry(Pool::Codex)
+            .members()?
             .into_iter()
-            .find(|p| p.name.eq_ignore_ascii_case(&selected.id))
-            .map(|p| p.id))
+            .find(|m| m.name.eq_ignore_ascii_case(&selected.id))
+            .map(|m| m.key))
     }
     /// Copies the Codex providers the settings kept (`sub2APIProvider`, their
     /// accounts in the account store's `cachedAccounts`) to the account
