@@ -84,6 +84,12 @@ pub struct ProviderRecord {
     pub proxy_url: String,
     #[serde(rename = "allowInsecureTLS")]
     pub allow_insecure_tls: bool,
+    /// For a provider given by its address, the variable holding the API
+    /// key its tool sends, as a new shell exports it; never the key. Each
+    /// pool decides its default (`Adapter::prepare`); a CLIProxyAPI
+    /// provider's is every pool's.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api_key_variable: String,
     #[serde(rename = "importedAccountIDs")]
     pub imported_account_ids: Vec<i64>,
     /// Accounts whose cards the user removed: a refresh discovering them
@@ -279,9 +285,13 @@ impl<A: Adapter> Registry<'_, A> {
             r.username = r.username.trim().into();
             r.admin_base_url = r.admin_base_url.trim().trim_end_matches('/').into();
             r.proxy_url = r.proxy_url.trim().into();
-            // A CLIProxyAPI server's API is under its management site's root.
+            // A CLIProxyAPI server's API is under its management site's root,
+            // its key in the variable every pool's form names unless named.
             if r.kind == Kind::CliProxyApi && r.base_url.trim().is_empty() {
                 r.base_url = strip_suffix(&r.admin_base_url, &["/v8/management", "/v0/management"]);
+            }
+            if r.kind == Kind::CliProxyApi && r.api_key_variable.trim().is_empty() {
+                r.api_key_variable = crate::cliproxyapi::shared::API_KEY_VARIABLE.into();
             }
         }
         self.adapter.prepare(&mut draft)?;
@@ -1050,7 +1060,7 @@ mod tests {
         }
 
         // An edit in another pool, its key blank, keeps the key and renames
-        // it in every pool; the pool's own switch is its own.
+        // it in every pool, its API's key variable too.
         let mut edit = app.providers(Pool::Antigravity).unwrap()[0].clone();
         edit["name"] = json!("Renamed");
         edit["apiKeyVariable"] = json!("CPA_KEY");
@@ -1068,7 +1078,11 @@ mod tests {
         );
         assert_eq!(
             app.providers(Pool::Grok).unwrap()[0]["apiKeyVariable"],
-            "CLIPROXYAPI_API_KEY"
+            "CPA_KEY"
+        );
+        assert_eq!(
+            app.cliproxyapi_providers().unwrap()[0].api_key_variable,
+            "CPA_KEY"
         );
         assert_eq!(
             secrets
@@ -1683,6 +1697,49 @@ mod tests {
         let store = app.codex_load().unwrap();
         assert_eq!(store.providers[0].id, id);
         assert_eq!(store.providers[0].name, "Later");
+    }
+
+    // A CLIProxyAPI provider's API address and key variable are every
+    // pool's: a pool's record of them that fell behind is read as shared,
+    // by the registry and by the local API proxy reading the store; shared
+    // before they were, as its management site's server and the default
+    // variable.
+    #[tokio::test]
+    async fn a_pools_record_behind_reads_the_shared_api_address_and_variable() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = open(dir.path());
+        app.save_cliproxyapi_provider(json!({"name": "localCPA", "password": "one",
+            "adminBaseURL": "http://127.0.0.1:8317/v8/management",
+            "apiKeyVariable": "CPA_KEY", "baseURL": "http://api.example.com:8317"}))
+            .await
+            .unwrap();
+        let behind = || {
+            let path = app.paths.data_dir.join(crate::codex::FILE);
+            let mut store: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let record = store["providers"][0].as_object_mut().unwrap();
+            record.insert("baseURL".into(), json!(""));
+            record.remove("apiKeyVariable");
+            std::fs::write(&path, serde_json::to_vec(&store).unwrap()).unwrap();
+        };
+        let codex = || app.registry(Pool::Codex).providers().unwrap()[0].clone();
+        behind();
+        assert_eq!(codex()["baseURL"], "http://api.example.com:8317");
+        assert_eq!(codex()["apiKeyVariable"], "CPA_KEY");
+        let mut stored = crate::codex::codex_providers(&app.paths).unwrap();
+        let shared = crate::cliproxyapi::shared::load(&app.paths.data_dir).unwrap();
+        crate::cliproxyapi::shared::apply_all(&shared, &mut stored);
+        assert_eq!(stored[0].base_url, "http://api.example.com:8317");
+        assert_eq!(stored[0].api_key_variable, "CPA_KEY");
+        // Shared before the address and variable were.
+        let path = app.paths.data_dir.join("cliproxyapi-providers.json");
+        let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for key in ["baseURL", "apiKeyVariable"] {
+            file[0].as_object_mut().unwrap().remove(key);
+        }
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        behind();
+        assert_eq!(codex()["baseURL"], "http://127.0.0.1:8317");
+        assert_eq!(codex()["apiKeyVariable"], "CLIPROXYAPI_API_KEY");
     }
 
     // Codex is on the CLIProxyAPI provider its server lists, never on a

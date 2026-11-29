@@ -967,8 +967,8 @@ async fn grok_requires_the_providers_own_key_variable() {
     store.providers[0].api_key_variable.clear();
     h.app.grok_save(&store).unwrap();
     assert_eq!(
-        h.app.providers(Pool::Grok).unwrap()[0]["apiKeyVariable"],
-        ""
+        h.app.providers(Pool::Grok).unwrap()[0]["apiKeyVariable"].as_str(),
+        None
     );
     assert!(h
         .app

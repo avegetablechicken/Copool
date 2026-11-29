@@ -45,9 +45,6 @@ const ROLES: [&str; 4] = [
 pub struct Provider {
     #[serde(flatten)]
     pub record: ProviderRecord,
-    /// The variable holding the Sub2api API key Grok Build sends, as a new
-    /// shell exports it. The user supplies the variable name.
-    pub api_key_variable: String,
 }
 embeds_record!(Provider);
 /// The Sub2api root of an address: without its `/v1` gateway.
@@ -714,9 +711,9 @@ mod tests {
             record: ProviderRecord {
                 id: "p".into(),
                 base_url: "https://relay.example.com".into(),
+                api_key_variable: "GROK_SUB2API_API_KEY".into(),
                 ..Default::default()
             },
-            api_key_variable: "GROK_SUB2API_API_KEY".into(),
             ..Provider::default()
         });
         assert_eq!(current_route(&path, &store), CurrentRoute::Provider("p"));

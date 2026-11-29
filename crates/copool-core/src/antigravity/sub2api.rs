@@ -50,9 +50,6 @@ const CONFIGURATION_INCOMPLETE: &str = "error.sub2api.configuration_incomplete";
 pub struct Provider {
     #[serde(flatten)]
     pub record: ProviderRecord,
-    /// The variable holding the Sub2api API key agy sends, as a new shell
-    /// exports it: `GEMINI_API_KEY` itself unless named. Never the key.
-    pub api_key_variable: String,
 }
 embeds_record!(Provider);
 /// The Sub2api root of an address: without its `/antigravity` gateway.

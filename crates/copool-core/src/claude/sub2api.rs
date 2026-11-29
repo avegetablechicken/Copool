@@ -49,11 +49,6 @@ pub struct Provider {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub api_key: String,
     pub has_api_key: bool,
-    /// For an address, the variable holding the Sub2api API key Claude Code
-    /// sends, as a new shell exports it: `CLAUDE_SUB2API_API_KEY` unless
-    /// named. Never the key.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub api_key_variable: String,
 }
 embeds_record!(Provider);
 impl Provider {
@@ -1081,10 +1076,10 @@ mod tests {
                 base_url: url.into(),
                 username: "admin@example.com".into(),
                 password: "secret".into(),
+                api_key_variable: variable.into(),
                 ..Default::default()
             },
             mode: "address".into(),
-            api_key_variable: variable.into(),
             ..Default::default()
         };
         // A key itself is refused, never kept; the address is required.

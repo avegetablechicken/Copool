@@ -30,6 +30,11 @@ pub(crate) struct Shared {
     pub proxy_url: String,
     #[serde(rename = "allowInsecureTLS")]
     pub allow_insecure_tls: bool,
+    /// The root of its API, every pool's tool's gateway under it.
+    #[serde(rename = "baseURL")]
+    pub base_url: String,
+    /// The variable holding the API key every pool's tool sends.
+    pub api_key_variable: String,
 }
 impl Shared {
     pub(crate) fn of(record: &ProviderRecord) -> Self {
@@ -39,14 +44,53 @@ impl Shared {
             admin_base_url: record.admin_base_url.clone(),
             proxy_url: record.proxy_url.clone(),
             allow_insecure_tls: record.allow_insecure_tls,
+            base_url: record.base_url.clone(),
+            api_key_variable: record.api_key_variable.clone(),
         }
     }
-    /// Gives a pool's record of the provider what every pool shares.
+    /// Gives a pool's record of the provider what every pool shares. One
+    /// saved before the API's address and key variable were shared keeps
+    /// the pool's own, else its management site's server and the default
+    /// variable, as a pool without a record has.
     pub(crate) fn apply(&self, record: &mut ProviderRecord) {
         record.name = self.name.clone();
         record.admin_base_url = self.admin_base_url.clone();
         record.proxy_url = self.proxy_url.clone();
         record.allow_insecure_tls = self.allow_insecure_tls;
+        if !self.base_url.is_empty() {
+            record.base_url = self.base_url.clone();
+        } else if record.base_url.is_empty() {
+            record.base_url = crate::provider_registry::strip_suffix(
+                &self.admin_base_url,
+                &["/v8/management", "/v0/management"],
+            );
+        }
+        if !self.api_key_variable.is_empty() {
+            record.api_key_variable = self.api_key_variable.clone();
+        } else if record.api_key_variable.is_empty() {
+            record.api_key_variable = API_KEY_VARIABLE.into();
+        }
+    }
+}
+/// The CLIProxyAPI providers every pool shares, as kept in the data
+/// directory, for readers without the application.
+pub(crate) fn load(data_dir: &std::path::Path) -> Result<Vec<Shared>> {
+    match std::fs::read(data_dir.join(FILE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+/// Gives a pool's records of CLIProxyAPI providers, as its store keeps
+/// them, what every pool shares of each (`Shared::apply`).
+pub(crate) fn apply_all<P: AsMut<ProviderRecord>>(shared: &[Shared], records: &mut [P]) {
+    for p in records {
+        let r = p.as_mut();
+        if r.kind == Kind::CliProxyApi {
+            if let Some(s) = shared.iter().find(|s| s.id == r.id) {
+                s.apply(r);
+            }
+        }
     }
 }
 
@@ -59,12 +103,7 @@ pub(crate) fn key_secret(id: &str) -> String {
 impl Application {
     /// The CLIProxyAPI providers, as every pool shares them.
     pub(crate) fn cliproxyapi_providers(&self) -> Result<Vec<Shared>> {
-        let path = self.paths.data_dir.join(FILE);
-        match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(e.to_string()),
-        }
+        load(&self.paths.data_dir)
     }
     /// Edits the shared CLIProxyAPI providers under their lock, saving them
     /// unless the edit fails.
