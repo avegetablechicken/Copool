@@ -79,6 +79,12 @@ pub(crate) trait PoolOps: Send + Sync {
     }
     /// The Sub2api provider the pool's tool uses, if any.
     fn provider_in_use(&self) -> Option<String>;
+    /// Takes the pool's tool off the provider of this id, if it uses it, as
+    /// the provider goes: removed, or its last card deleted. Nothing for a
+    /// pool that keeps nothing of it.
+    fn leave_provider<'a>(&'a self, _id: &'a str) -> Response<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
     /// Until when a rate limit pauses each account's requests, by id; none
     /// unless the pool's service pauses them.
     fn refresh_pauses(&self) -> std::collections::BTreeMap<String, i64> {

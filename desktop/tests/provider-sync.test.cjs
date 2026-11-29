@@ -57,16 +57,15 @@ test("A pool's forms are its Sub2api providers', signed in by an administrator",
     const sub2api = providers.providers.get(id);
     // A Sub2api form is as it was before kinds existed.
     assert.equal("kind" in sub2api, false, pool);
-    const mode = pool === "claude" ? "address" : null;
-    const fields = providers.fields(sub2api, mode);
+    // A new one is given by its address, whichever ways its pool has.
+    assert.equal(providers.mode(sub2api), ["codex", "claude"].includes(pool) ? "address" : null, pool);
+    const fields = providers.fields(sub2api);
     assert.ok(fields.some(({ key }) => key === "username"), pool);
     assert.ok(fields.every(({ label }) => label.startsWith("settings.sub2api.")), pool);
     assert.ok(fields.every(({ keep }) => keep === "settings.sub2api.secret_keep"), pool);
     const site = fields.find(({ key }) => key === "adminBaseURL");
     assert.equal(site.label, "settings.sub2api.admin_base_url", pool);
-    assert.equal(site.placeholder, pool === "codex"
-      ? "settings.sub2api.codex_admin_base_url_placeholder"
-      : "settings.sub2api.admin_base_url_placeholder", pool);
+    assert.equal(site.placeholder, "settings.sub2api.admin_base_url_placeholder", pool);
     assert.ok(fields.every((f) => f === site || f.placeholder === `${f.label}_placeholder`), pool);
     // The administrator's sign-in is grouped apart, in every pool alike.
     assert.deepEqual(fields.filter((f) => f.group === "credentials").map((f) => f.key),

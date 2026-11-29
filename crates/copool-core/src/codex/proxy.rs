@@ -154,8 +154,8 @@ impl Application {
             return Ok(false);
         }
         let credential = if let Some(provider) = auth.get("copoolProvider") {
-            let provider = provider["id"].as_str().ok_or("Invalid provider")?;
-            config::switch(&self.codex_config_path(), provider)?;
+            let provider = self.codex_proxy_provider(provider)?;
+            self.codex_select_provider(&provider).await?;
             self.publish();
             None
         } else {
@@ -175,8 +175,14 @@ impl Application {
     fn codex_proxy_switches(&self, id: &str, auth: &Value) -> Result<bool> {
         let config = config::resolve_path(&self.codex_config_path());
         if let Some(provider) = auth.get("copoolProvider") {
-            let provider = provider["id"].as_str().ok_or("Invalid provider")?;
-            return Ok(!config.id.eq_ignore_ascii_case(provider));
+            let provider = self.codex_proxy_provider(provider)?;
+            // Codex is on a provider Copool would write only once written.
+            return Ok(
+                match super::sub2api::target(&self.provider_definitions(), &provider)? {
+                    super::sub2api::Target::Reused(d) => !d.id.eq_ignore_ascii_case(&config.id),
+                    super::sub2api::Target::Written(_) => true,
+                },
+            );
         }
         let store = self.codex_load()?;
         let Some(account) = store.accounts.iter().find(|a| a.id == id) else {
@@ -190,6 +196,18 @@ impl Application {
                 .flatten()
                 .is_some_and(|live| CodexLogins::same_login(&live, &account.document));
         Ok(!uses)
+    }
+    /// The provider a proxy candidate (`copoolProvider`) routes to, by its
+    /// id, or its name as candidates gave it before they carried the id.
+    fn codex_proxy_provider(&self, candidate: &Value) -> Result<super::Provider> {
+        if let Some(id) = candidate["provider"].as_str() {
+            return self.codex_provider(id);
+        }
+        let name = candidate["id"].as_str().ok_or("Invalid provider")?;
+        self.codex_listed_providers()?
+            .into_iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| "Provider not found".into())
     }
     /// Renews a login the proxy's upstream refused (`rejected`, its access
     /// token), and returns the account's login in the proxy's form; a login

@@ -32,7 +32,11 @@ async fn save(app: &Application, form: Value) -> ProviderRecord {
 }
 /// The Codex providers as stored.
 fn stored(app: &Application) -> Vec<ProviderRecord> {
-    crate::codex::codex_providers(&app.paths).unwrap()
+    crate::codex::codex_providers(&app.paths)
+        .unwrap()
+        .into_iter()
+        .map(|p| p.record)
+        .collect()
 }
 fn named(app: &Application, name: &str) -> ProviderRecord {
     stored(app).into_iter().find(|p| p.name == name).unwrap()
@@ -41,7 +45,9 @@ fn named(app: &Application, name: &str) -> ProviderRecord {
 async fn put(app: &Application, edit: impl FnOnce(&mut Vec<ProviderRecord>) + Send) {
     crate::codex::ProviderAdapter(app)
         .edit_providers(|providers| {
-            edit(providers);
+            let mut records = providers.iter().map(|p| p.record.clone()).collect();
+            edit(&mut records);
+            *providers = records.into_iter().map(Into::into).collect();
             Ok(())
         })
         .await

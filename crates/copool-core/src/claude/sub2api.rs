@@ -87,6 +87,22 @@ pub(super) fn key_variable(p: &Provider) -> &str {
         name => name,
     }
 }
+/// The settings file a provider's switch merges, read (and searched for)
+/// again each time: the one it names, or for an address, the one in the
+/// configuration directory at its gateway with the key its variable holds
+/// (`key`), should there be one; none, for an address Copool gives Claude
+/// Code itself (`address_settings`).
+pub(super) fn own_settings(
+    location: &super::Location,
+    p: &Provider,
+    key: Option<&str>,
+) -> Result<Option<settings_source::Source>> {
+    if p.by_address() {
+        settings_source::reusable(location, &p.gateway(), key, &p.name)
+    } else {
+        settings_source::load(location, &p.name, &p.settings_path).map(Some)
+    }
+}
 /// What a provider given by its address merges over Claude Code's settings:
 /// its gateway, and a helper printing the key its variable holds, which
 /// Claude Code sends as a bearer token.
@@ -187,27 +203,29 @@ impl Application {
         Ok(result)
     }
     /// What a provider's switch merges over Claude Code's settings: its
-    /// settings file, read again each time, or what its address gives once
-    /// a new shell exports the variable holding its key.
+    /// settings file, read again each time, or for an address, once a new
+    /// shell exports the variable holding its key, the settings file with
+    /// that key it reuses (`own_settings`), else what its address gives.
     async fn claude_provider_settings(
         &self,
         location: &super::Location,
         p: &Provider,
     ) -> Result<settings_source::Source> {
-        if !p.by_address() {
-            return settings_source::load_off_runtime(
-                location.clone(),
-                p.name.clone(),
-                p.settings_path.clone(),
-            )
-            .await;
+        let key = match p.by_address() {
+            true => self.claude_exported_now(key_variable(p)).await?,
+            false => None,
+        };
+        let (owned, provider, exported) = (location.clone(), p.clone(), key.clone());
+        let own = tokio::task::spawn_blocking(move || {
+            own_settings(&owned, &provider, exported.as_deref())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        if let Some(source) = own {
+            return Ok(source);
         }
         // A variable nothing exports would leave Claude Code without a key.
-        if self
-            .claude_exported_now(key_variable(p))
-            .await?
-            .is_none_or(|key| key.trim().is_empty())
-        {
+        if key.is_none_or(|key| key.trim().is_empty()) {
             return Err(API_KEY_MISSING.into());
         }
         Ok(settings_source::Source {
@@ -1157,6 +1175,57 @@ mod tests {
         // Back to the login, the helper and the gateway go.
         app.switch_account(Pool::Claude, &alice).await.unwrap();
         assert_eq!(main_settings(&location), official);
+
+        // A settings file at its gateway with the key its variable holds is
+        // reused; one with another key is another provider's.
+        let file = location.config_dir.join("profiles/relay-settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let settings_file = |path: &std::path::Path, key: &str| {
+            std::fs::write(
+                path,
+                json!({"env": {BASE_URL: format!("{base}/"), AUTH_TOKEN: key}, "model": "m"})
+                    .to_string(),
+            )
+            .unwrap();
+        };
+        settings_file(&file, "sk-other");
+        app.switch_account(Pool::Claude, &card).await.unwrap();
+        assert_eq!(
+            main_settings(&location)["apiKeyHelper"],
+            "printf '%s' \"$CLAUDE_SUB2API_API_KEY\""
+        );
+        app.switch_account(Pool::Claude, &alice).await.unwrap();
+        settings_file(&file, "sk-relay");
+        app.switch_account(Pool::Claude, &card).await.unwrap();
+        assert_eq!(
+            main_settings(&location),
+            json!({"theme": "dark", "env": {"DISABLE_TELEMETRY": "1", BASE_URL: format!("{base}/"),
+                AUTH_TOKEN: "sk-relay"}, "model": "m"})
+        );
+        let candidates = app.claude_proxy_candidates().unwrap();
+        let route = &candidates
+            .iter()
+            .find(|c| c.auth_json.get("copoolProvider").is_some())
+            .unwrap()
+            .auth_json["copoolProvider"];
+        assert_eq!(route["apiKey"], "sk-relay");
+        assert_eq!(route["authHeader"], "authorization");
+        app.switch_account(Pool::Claude, &alice).await.unwrap();
+        assert_eq!(main_settings(&location), official);
+        // Of two, the one its name selects; none, refused.
+        let other = location.config_dir.join("other.json");
+        std::fs::copy(&file, &other).unwrap();
+        app.switch_account(Pool::Claude, &card).await.unwrap();
+        assert_eq!(main_settings(&location)["model"], "m");
+        app.switch_account(Pool::Claude, &alice).await.unwrap();
+        std::fs::rename(&file, location.config_dir.join("profiles/team.json")).unwrap();
+        assert_eq!(
+            app.switch_account(Pool::Claude, &card).await.unwrap_err(),
+            settings_source::AMBIGUOUS
+        );
+        assert_eq!(main_settings(&location), official);
+        std::fs::remove_dir_all(location.config_dir.join("profiles")).unwrap();
+        std::fs::remove_file(other).unwrap();
 
         // Through a proxy, the admin API is the Sub2api in its path.
         let proxied = "http://127.0.0.1:8787/anthropic/https://relay.invalid";

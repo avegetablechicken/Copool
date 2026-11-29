@@ -79,19 +79,34 @@
     ["password", "password", "password", "credentials"],
   ];
   /// The Sub2api provider forms of each pool: their own fields, before the
-  /// sign-in, those that must be filled in, and the placeholder of their
-  /// admin site when it is not given by an API address of the form's own.
-  /// Everything else about them is the same: cards name a provider by its
-  /// id.
+  /// sign-in; for a pool whose tool can also be given a configuration of its
+  /// own, those of each way it is configured (`sourceFields`, its address
+  /// first, as its `mode` names it), and the placeholder of their admin site
+  /// in the ways not given by an API address of the form's own; and those
+  /// that must be filled in. Everything else about them is the same: cards
+  /// name a provider by its id.
   const PROVIDER_FORMS = {
     codex: {
-      // The name is the Codex configuration's provider ID, whose gateway
-      // the provider serves and whose URL its admin site is derived from.
-      fields: [["name", "provider_id"]],
-      sitePlaceholder: "codex_admin_base_url_placeholder",
+      sourceFields: {
+        // A switch reuses a `config.toml` provider at the address, else
+        // writes one under its name.
+        address: [
+          ["name", "codex_name"],
+          ["baseURL", "codex_base_url"],
+          ["apiKeyVariable", "codex_api_key_variable"],
+        ],
+        // The Codex configuration's provider ID, whose gateway the
+        // provider serves.
+        config: [["name", "provider_id"]],
+      },
+      sitePlaceholders: { config: "codex_admin_base_url_placeholder" },
+      fields: [],
       secrets: ["password"],
       blank: () => ({
+        mode: "address",
         name: "",
+        baseURL: "",
+        apiKeyVariable: "",
         username: "",
         password: "",
         proxyURL: "",
@@ -110,6 +125,7 @@
         ],
         settings: [["settings", "claude_settings"]],
       },
+      sitePlaceholders: { settings: "claude_settings_admin_base_url_placeholder" },
       fields: [],
       secrets: ["password", "apiKey"],
       blank: () => ({
@@ -254,14 +270,25 @@
       this.providers.set(id, { id, ...this.form.blank() });
       return id;
     }
-    /// The fields of a Sub2api provider's form (`formField`): its pool's (a
-    /// Claude provider's as its `mode` configures it), and its
-    /// administrator's sign-in (`SUB2API_SIGN_IN`).
-    fields(provider, mode) {
+    /// The ways a provider of the pool is configured, its address first;
+    /// none for a pool configured by its address alone.
+    modes() {
+      return Object.keys(this.form.sourceFields || {});
+    }
+    /// The way a provider is configured: its address, or else the pool's
+    /// other way, as one saved before there was a choice is.
+    mode(provider) {
+      const [address = null, other = null] = this.modes();
+      return address !== null && provider?.mode === address ? address : other;
+    }
+    /// The fields of a Sub2api provider's form (`formField`): its pool's, as
+    /// its `mode` configures it, and its administrator's sign-in
+    /// (`SUB2API_SIGN_IN`).
+    fields(provider, mode = this.mode(provider)) {
       const own = this.form.sourceFields
         ? [...this.form.sourceFields[mode], ...this.form.fields]
         : this.form.fields;
-      const site = this.form.sitePlaceholder;
+      const site = this.form.sitePlaceholders?.[mode];
       return [...own, ...SUB2API_SIGN_IN].map(([key, label, type, group]) =>
         formField({
           key,
@@ -332,7 +359,8 @@
   /// address of its API, which every pool's switch takes, its management
   /// site (blank: the API address's server) and key, and the variable
   /// holding its API key (blank: its default; cliproxyapi/shared.rs).
-  /// Codex's switch is the provider of its name in `config.toml`.
+  /// Codex's switch reuses a `config.toml` provider at its address, else
+  /// writes one under its name.
   class CliProxyApiProviders {
     constructor(invoke, onUpdate = () => {}) {
       this.invoke = invoke;

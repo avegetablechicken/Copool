@@ -12,6 +12,12 @@ pub(super) struct Source {
     pub base_url: String,
     pub auth_key: &'static str,
 }
+impl Source {
+    /// The key the settings send, unless a helper prints it.
+    pub(super) fn key(&self) -> Option<&str> {
+        self.document["env"][self.auth_key].as_str().map(str::trim)
+    }
+}
 
 /// The name a settings file is found by, the inverse of the search: the
 /// stem without `settings` and one separator joining it to the rest.
@@ -91,12 +97,87 @@ const DATA_DIRECTORIES: &[&str] = &[
     "todos",
 ];
 
-/// The one file `name` selects: files whose names contain both `settings`
-/// and the name take precedence over the exact file name or stem. Symlinks,
-/// `.git`, `node_modules`, Claude Code's data and the main settings are skipped.
+/// More than one settings file routes to a provider's gateway, and its
+/// name selects none of them.
+pub(super) const AMBIGUOUS: &str = "error.claude.provider_settings_ambiguous";
+
+/// The one file `name` selects (`selected`) among the configuration
+/// directory's (`files`).
 fn find(location: &Location, name: &str) -> Result<PathBuf> {
+    let matches = selected(&files(location)?, name);
+    if matches.len() > 1 {
+        return Err(
+            "Multiple Claude settings files match the provider; use a more specific filename"
+                .into(),
+        );
+    }
+    matches
+        .into_iter()
+        .next()
+        .ok_or_else(|| "Claude provider settings file not found".into())
+}
+/// The settings file a provider given by its address reuses, as Copool
+/// would otherwise write its own: the one in the configuration directory
+/// routing to its gateway (as Claude Code's root, `gateway`) with the key
+/// its variable holds (`key`; none reuses none); of several, the one its
+/// name selects, as `find` would.
+pub(super) fn reusable(
+    location: &Location,
+    gateway: &str,
+    key: Option<&str>,
+    name: &str,
+) -> Result<Option<Source>> {
+    let Some(key) = key.map(str::trim).filter(|key| !key.is_empty()) else {
+        return Ok(None);
+    };
+    let mut found: Vec<(PathBuf, Source)> = files(location)?
+        .into_iter()
+        .filter_map(|path| Some((path.clone(), read(&path).ok()?)))
+        .filter(|(_, source)| {
+            crate::provider_registry::same_address(
+                &super::sub2api::gateway(&source.base_url),
+                gateway,
+            ) && source.key() == Some(key)
+        })
+        .collect();
+    if found.len() > 1 {
+        let paths: Vec<PathBuf> = found.iter().map(|(path, _)| path.clone()).collect();
+        let chosen = selected(&paths, name);
+        if chosen.len() != 1 {
+            return Err(AMBIGUOUS.into());
+        }
+        found.retain(|(path, _)| chosen.contains(path));
+    }
+    Ok(found.pop().map(|(_, source)| source))
+}
+/// The files `name` selects: those whose names contain both `settings` and
+/// the name take precedence over the exact file name or stem.
+fn selected(files: &[PathBuf], name: &str) -> BTreeSet<PathBuf> {
     let mut preferred = BTreeSet::new();
     let mut exact = BTreeSet::new();
+    for path in files {
+        let Some(filename) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let stem = filename.strip_suffix(".json").unwrap_or(filename);
+        if filename.contains("settings") && filename.contains(name) {
+            preferred.insert(path.clone());
+        }
+        if stem == name || filename == name {
+            exact.insert(path.clone());
+        }
+    }
+    if preferred.is_empty() {
+        exact
+    } else {
+        preferred
+    }
+}
+/// The configuration directory's JSON files that may be a provider's
+/// settings. Symlinks, `.git`, `node_modules`, Claude Code's data and the
+/// main settings are skipped.
+fn files(location: &Location) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
     let mut pending = vec![location.config_dir.clone()];
     while let Some(directory) = pending.pop() {
         let entries = match fs::read_dir(&directory) {
@@ -127,36 +208,17 @@ fn find(location: &Location, name: &str) -> Result<PathBuf> {
             if !kind.is_file() || entry.path() == location.config_dir.join("settings.json") {
                 continue;
             }
-            let filename = entry.file_name();
-            let Some(filename) = filename.to_str() else {
-                continue;
-            };
-            let Some(stem) = filename.strip_suffix(".json") else {
-                continue;
-            };
-            if filename.contains("settings") && filename.contains(name) {
-                preferred.insert(entry.path());
-            }
-            if stem == name || filename == name {
-                exact.insert(entry.path());
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(".json"))
+            {
+                files.push(entry.path());
             }
         }
     }
-    let matches = if preferred.is_empty() {
-        exact
-    } else {
-        preferred
-    };
-    if matches.len() > 1 {
-        return Err(
-            "Multiple Claude settings files match the provider; use a more specific filename"
-                .into(),
-        );
-    }
-    matches
-        .into_iter()
-        .next()
-        .ok_or_else(|| "Claude provider settings file not found".into())
+    files.sort();
+    Ok(files)
 }
 
 /// `load` on a blocking thread: searching walks the configuration directory.
@@ -179,6 +241,10 @@ pub(super) fn load(location: &Location, name: &str, path: &str) -> Result<Source
     } else {
         resolve(path.trim())?
     };
+    read(&path)
+}
+/// The settings in a file: they route to a gateway with its credential.
+fn read(path: &std::path::Path) -> Result<Source> {
     let raw =
         fs::read_to_string(path).map_err(|_| "Cannot read the Claude provider settings file")?;
     let document: Value =

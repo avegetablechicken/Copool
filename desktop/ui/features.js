@@ -122,18 +122,18 @@ function settingsFileButton(field, provider, rerender) {
   field.classList.add("with-button");
   field.append(choose);
 }
-function claudeProviderMode(body, provider, rerender) {
+/// How a provider of a pool configured more than one way is configured, as
+/// its controller names the ways (`modes`); returns the way chosen.
+function providerMode(body, providers, provider, rerender) {
   const row = el("label", "row provider-field");
-  row.append(el("span", "", tr("settings.sub2api.claude_mode")));
+  row.append(el("span", "", tr("settings.sub2api.mode")));
   const select = el("select", "select");
-  for (const mode of ["address", "settings"]) {
-    const option = el("option", "", tr(`settings.sub2api.claude_mode_${mode}`));
+  for (const mode of providers.modes()) {
+    const option = el("option", "", tr(`settings.sub2api.mode_${mode}`));
     option.value = mode;
     select.append(option);
   }
-  // Providers saved before address mode have no mode, even when they
-  // carry a baseURL resolved from their settings file.
-  select.value = provider.mode === "address" ? "address" : "settings";
+  select.value = providers.mode(provider);
   select.onchange = () => {
     provider.mode = select.value;
     rerender();
@@ -240,7 +240,7 @@ function renderProviders(target = null) {
         savedNotice: providers.savedNotice(),
         rerender,
         fill(body) {
-          const mode = target === "claude" ? claudeProviderMode(body, provider, rerender) : null;
+          const mode = providers.modes().length ? providerMode(body, providers, provider, rerender) : null;
           const inputs = providerFields(body, provider, providers.fields(provider, mode), saved);
           if (inputs.settings) settingsFileButton(inputs.settings.parentElement, provider, rerender);
         },

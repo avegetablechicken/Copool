@@ -720,6 +720,27 @@ pub(crate) fn upstream(url: &str) -> &str {
         .min()
         .map_or(url, |at| &url[at + 1..])
 }
+/// Whether two addresses are the same, as a request to either reaches:
+/// compared once parsed (its host as its IP or lowercase name, its port
+/// though implied, its path without trailing slashes), else as typed.
+pub(crate) fn same_address(a: &str, b: &str) -> bool {
+    let parsed = |url: &str| {
+        let url = reqwest::Url::parse(url.trim()).ok()?;
+        Some((
+            url.scheme().to_owned(),
+            url.host_str()?.to_owned(),
+            url.port_or_known_default(),
+            url.path().trim_end_matches('/').to_owned(),
+        ))
+    };
+    match (parsed(a), parsed(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a
+            .trim()
+            .trim_end_matches('/')
+            .eq_ignore_ascii_case(b.trim().trim_end_matches('/')),
+    }
+}
 /// An address without surrounding space, trailing slashes and the first of
 /// these suffixes it ends with.
 pub(crate) fn strip_suffix(url: &str, suffixes: &[&str]) -> String {
@@ -955,11 +976,12 @@ mod tests {
                 .unwrap();
             assert_eq!(saved["kind"], "cliproxyapi", "{:?}", case.pool);
             let id = saved["id"].as_str().unwrap().to_owned();
-            // Its management API is the server's, whatever gateway the tool
-            // is sent to.
+            // Its management API is the server its address is on, as every
+            // pool's tool is sent there, Codex's too.
+            let server = strip_suffix(case.typed_url, &["/v1", "/antigravity"]);
             match registry.connection(&id).unwrap() {
                 Connection::CliProxyApi(c) => {
-                    assert_eq!(c.management, format!("{ROOT}/v8/management"));
+                    assert_eq!(c.management, format!("{server}/v8/management"));
                     assert_eq!(c.key, "management-key");
                     assert_eq!(c.provider_id, "Relay");
                 }
@@ -1757,7 +1779,7 @@ mod tests {
         let id = saved["id"].as_str().unwrap().to_owned();
         std::fs::write(
             dir.path().join("codex/config.toml"),
-            "model_provider = \"Relay\"\n[model_providers.Relay]\nbase_url = \"http://cpa.example.com:8317/v1\"\n",
+            "model_provider = \"Relay\"\n[model_providers.Relay]\nbase_url = \"http://cpa.example.com:8317/v1\"\nenv_key = \"CPA_KEY\"\n",
         )
         .unwrap();
         let path = dir.path().join("data").join(crate::codex::FILE);

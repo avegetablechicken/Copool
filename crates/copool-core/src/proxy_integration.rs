@@ -2,7 +2,7 @@ use crate::{application::Paths, codex::config, models::StoredAccount};
 use serde_json::json;
 use std::fs;
 
-fn api_key(definition: &config::Definition, paths: &Paths) -> Option<String> {
+pub(crate) fn api_key(definition: &config::Definition, paths: &Paths) -> Option<String> {
     if let Some(name) = &definition.env_key {
         if let Some(value) = process_key(name) {
             return Some(value);
@@ -251,14 +251,13 @@ pub(crate) fn candidates_with_keys(
         .local_proxy_host_api_only;
     let preferred = |name: &str| !host_api_only && current.id.eq_ignore_ascii_case(name);
     let mut result = vec![];
-    // Each provider by the `config.toml` provider it is named after.
+    // Each provider by the `config.toml` provider Codex is sent to for it,
+    // the one Copool would write as well.
     for provider in providers {
-        let Some(def) = defs
-            .iter()
-            .find(|d| d.id.eq_ignore_ascii_case(&provider.name))
-        else {
+        let Ok(target) = crate::codex::target(&defs, &provider) else {
             continue;
         };
+        let def = target.definition();
         if def.requires_openai_auth == Some(true)
             || !def
                 .wire_api
@@ -291,7 +290,7 @@ pub(crate) fn candidates_with_keys(
             continue;
         };
         let route = format!("sub2api-provider:{}", provider.name.to_lowercase());
-        let auth = json!({"tokens":{"access_token":key,"account_id":route,"id_token":""},"copoolProvider":{"id":provider.name,"baseUrl":base,"apiKey":key,"allowInsecureTLS":provider.allow_insecure_tls,"preferred":preferred(&provider.name)}});
+        let auth = json!({"tokens":{"access_token":key,"account_id":route,"id_token":""},"copoolProvider":{"id":provider.name,"provider":provider.id,"baseUrl":base,"apiKey":key,"allowInsecureTLS":provider.allow_insecure_tls,"preferred":preferred(&provider.name)}});
         let stored:StoredAccount=serde_json::from_value(json!({"id":route,"label":provider.name,"accountId":route,"authJson":auth,"proxyUrl":provider.proxy_url.trim(),"addedAt":representative.id,"updatedAt":0,"usage":representative.usage})).map_err(|e|e.to_string())?;
         result.push(stored);
     }

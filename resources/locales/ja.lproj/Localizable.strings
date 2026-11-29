@@ -41,6 +41,16 @@
 "settings.sub2api.default_provider" = "現在のデフォルトプロバイダー";
 "settings.sub2api.provider_id" = "名前";
 "settings.sub2api.provider_id_placeholder" = "Codex 設定の Provider 名と一致させてください";
+"settings.sub2api.codex_name" = "名前";
+"settings.sub2api.codex_name_placeholder" = "必要なら Codex 設定にこの名前で書き込みます";
+"settings.sub2api.codex_base_url" = "API URL";
+"settings.sub2api.codex_base_url_placeholder" = "https://api.example";
+"settings.sub2api.codex_api_key_variable" = "API キー";
+"settings.sub2api.codex_api_key_variable_placeholder" = "CODEX_SUB2API_API_KEY";
+"error.codex.sub2api_api_key_missing" = "プロバイダーの API キー変数がエクスポートされていません。Sub2api のカードに切り替える前に、シェルでエクスポートしてください";
+"error.codex.api_key_variable_invalid" = "API キーそのものではなく、API キーを保持する変数名（例: CODEX_SUB2API_API_KEY）を入力してください";
+"error.codex.provider_conflict" = "Codex の config.toml には同じ名前で別のアドレスのモデルプロバイダがすでにあります。プロバイダ名を変えるか config.toml を編集してください";
+"error.codex.provider_ambiguous" = "Codex の config.toml にこのアドレスのモデルプロバイダが複数あります。プロバイダ名をそのいずれかにしてください";
 "settings.sub2api.admin_base_url" = "管理サイト";
 "settings.sub2api.admin_base_url_placeholder" = "空欄の場合は API アドレスから求めます";
 "settings.sub2api.codex_admin_base_url_placeholder" = "空欄の場合は Codex Provider の URL から求めます";
@@ -512,15 +522,18 @@
 "settings.sub2api.claude_help" = "名前で Claude 設定ディレクトリ内の JSON を再帰検索し、settings ファイルを優先します。切り替え時に元の設定をメインの settings.json に同期します。管理 URL が空の場合は元の設定から取得します。";
 "settings.sub2api.claude_settings" = "設定";
 "settings.sub2api.claude_settings_placeholder" = "名前またはパス（例: myServer、~/.claude/profiles/myServer.json）";
+"settings.sub2api.claude_settings_admin_base_url_placeholder" = "空欄の場合は設定ファイルのアドレスから求めます";
+"error.claude.provider_settings_ambiguous" = "このプロバイダのアドレスを指す Claude 設定ファイルが複数あります。プロバイダ名をそのいずれかにしてください";
 "settings.sub2api.choose_settings_file" = "設定ファイルを選択";
 "settings.sub2api.claude_base_url" = "API URL";
 "settings.sub2api.claude_base_url_placeholder" = "https://api.example";
 "settings.sub2api.claude_api_key" = "API キー";
 "settings.sub2api.claude_api_key_placeholder" = "Sub2api の API キー（sk-…）";
 "settings.sub2api.claude_api_key_keep" = "空欄のままにすると保存済みのキーを保持します";
-"settings.sub2api.claude_mode" = "設定方法";
-"settings.sub2api.claude_mode_settings" = "設定ファイル";
-"settings.sub2api.claude_mode_address" = "API URL";
+"settings.sub2api.mode" = "設定方法";
+"settings.sub2api.mode_settings" = "設定ファイル";
+"settings.sub2api.mode_address" = "API URL";
+"settings.sub2api.mode_config" = "プロバイダ名";
 "settings.sub2api.claude_name" = "名前";
 "settings.sub2api.claude_name_placeholder" = "この Sub2api プロバイダの名前";
 "settings.sub2api.claude_api_key_variable" = "API キー";
@@ -631,7 +644,7 @@
 
 "settings.cliproxyapi.name" = "名前";
 "settings.cliproxyapi.management_key" = "管理キー";
-"settings.cliproxyapi.codex_hint" = "Codex は config.toml 内の同じ名前のモデルプロバイダに切り替わります。";
+"settings.cliproxyapi.codex_hint" = "Codex は config.toml にあるこの API アドレスのモデルプロバイダを使います。なければ Copool がこの名前で書き込みます。";
 "settings.cliproxyapi.base_url" = "API アドレス";
 "settings.cliproxyapi.base_url_placeholder" = "https://api.example";
 "settings.cliproxyapi.api_key_variable" = "API キー";

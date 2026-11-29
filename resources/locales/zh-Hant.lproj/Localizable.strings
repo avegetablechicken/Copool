@@ -41,6 +41,16 @@
 "settings.sub2api.default_provider" = "目前預設 Provider";
 "settings.sub2api.provider_id" = "名稱";
 "settings.sub2api.provider_id_placeholder" = "需與 Codex 設定中的 Provider 名稱一致";
+"settings.sub2api.codex_name" = "名稱";
+"settings.sub2api.codex_name_placeholder" = "無可複用時以此名稱寫入 Codex 設定";
+"settings.sub2api.codex_base_url" = "API 位址";
+"settings.sub2api.codex_base_url_placeholder" = "https://api.example";
+"settings.sub2api.codex_api_key_variable" = "API Key";
+"settings.sub2api.codex_api_key_variable_placeholder" = "CODEX_SUB2API_API_KEY";
+"error.codex.sub2api_api_key_missing" = "提供者的 API Key 變數未匯出；請先在 shell 中匯出它，再切換到 Sub2api 卡片";
+"error.codex.api_key_variable_invalid" = "請填寫存放 API Key 的變數名稱，例如 CODEX_SUB2API_API_KEY，而不是 Key 本身";
+"error.codex.provider_conflict" = "Codex 的 config.toml 中已有同名但位址不同的模型提供方；請為提供方改名或修改 config.toml";
+"error.codex.provider_ambiguous" = "Codex 的 config.toml 中有多個模型提供方使用此位址；請把提供方命名為其中之一";
 "settings.sub2api.admin_base_url" = "管理站點";
 "settings.sub2api.admin_base_url_placeholder" = "留空則從 API 位址推導";
 "settings.sub2api.codex_admin_base_url_placeholder" = "留空則從 Codex Provider 位址推導";
@@ -494,15 +504,18 @@
 "settings.sub2api.claude_help" = "依名稱在 Claude 設定目錄內遞迴尋找來源 JSON，優先比對 settings 檔案。切換時將來源設定同步至主 settings.json。管理位址留空則由來源設定推導。";
 "settings.sub2api.claude_settings" = "設定";
 "settings.sub2api.claude_settings_placeholder" = "名稱或路徑，如 myServer 或 ~/.claude/profiles/myServer.json";
+"settings.sub2api.claude_settings_admin_base_url_placeholder" = "留空則從設定檔中的位址推導";
+"error.claude.provider_settings_ambiguous" = "多個 Claude 設定檔指向此提供方的位址；請把提供方命名為其中之一";
 "settings.sub2api.choose_settings_file" = "選擇設定檔";
 "settings.sub2api.claude_base_url" = "API 位址";
 "settings.sub2api.claude_base_url_placeholder" = "https://api.example";
 "settings.sub2api.claude_api_key" = "API Key";
 "settings.sub2api.claude_api_key_placeholder" = "Sub2api 的 API Key（sk-…）";
 "settings.sub2api.claude_api_key_keep" = "留空保留已儲存的 Key";
-"settings.sub2api.claude_mode" = "設定方式";
-"settings.sub2api.claude_mode_settings" = "設定檔";
-"settings.sub2api.claude_mode_address" = "API 位址";
+"settings.sub2api.mode" = "設定方式";
+"settings.sub2api.mode_settings" = "設定檔";
+"settings.sub2api.mode_address" = "API 位址";
+"settings.sub2api.mode_config" = "Provider 名稱";
 "settings.sub2api.claude_name" = "名稱";
 "settings.sub2api.claude_name_placeholder" = "此 Sub2api 提供者的名稱";
 "settings.sub2api.claude_api_key_variable" = "API Key";
@@ -611,7 +624,7 @@
 
 "settings.cliproxyapi.name" = "名稱";
 "settings.cliproxyapi.management_key" = "管理金鑰";
-"settings.cliproxyapi.codex_hint" = "Codex 會切換到 config.toml 中同名的模型供應商。";
+"settings.cliproxyapi.codex_hint" = "Codex 會使用 config.toml 中此 API 位址的模型提供方；沒有時 Copool 以此名稱寫入一個。";
 "settings.cliproxyapi.base_url" = "API 位址";
 "settings.cliproxyapi.base_url_placeholder" = "https://api.example";
 "settings.cliproxyapi.api_key_variable" = "API Key";

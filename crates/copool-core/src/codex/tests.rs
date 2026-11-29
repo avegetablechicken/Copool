@@ -69,6 +69,22 @@ impl AccountNetwork for Fake {
 }
 
 /// The Codex pool as the store's suite drives it.
+/// Secrets in memory.
+#[derive(Default)]
+struct Secrets(Mutex<std::collections::HashMap<String, String>>);
+impl crate::credentials::SecretStore for Secrets {
+    fn get(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.0.lock().unwrap().get(id).cloned())
+    }
+    fn set(&self, id: &str, value: &str) -> Result<()> {
+        self.0.lock().unwrap().insert(id.into(), value.into());
+        Ok(())
+    }
+    fn remove(&self, id: &str) -> Result<()> {
+        self.0.lock().unwrap().remove(id);
+        Ok(())
+    }
+}
 struct Fixture {
     app: Application,
     fake: std::sync::Arc<Fake>,
@@ -79,10 +95,14 @@ impl crate::login_store::suite::Fixture for Fixture {
     const LIVE_UNREADABLE: &'static str = <CodexLogins as LoginPool>::LIVE_UNREADABLE;
     async fn open(request_new_accounts: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let mut app = Application::open(Paths {
-            data_dir: dir.path().join("data"),
-            codex_auth: dir.path().join("codex/auth.json"),
-        })
+        // Never the user's Keychain.
+        let mut app = Application::open_with_secrets(
+            Paths {
+                data_dir: dir.path().join("data"),
+                codex_auth: dir.path().join("codex/auth.json"),
+            },
+            std::sync::Arc::new(Secrets::default()),
+        )
         .unwrap();
         let fake = std::sync::Arc::new(Fake::default());
         app.network = fake.clone();
@@ -921,5 +941,284 @@ async fn an_account_deleted_while_its_hi_renews_says_no_hi() {
         greeting.is_err() && seen.lock().unwrap().is_empty(),
         "{greeting:?} {:?}",
         seen.lock().unwrap()
+    );
+}
+
+/// A provider of this mode and address, named Relay.
+fn relay(mode: &str, base_url: &str) -> Provider {
+    let mut p = Provider {
+        mode: mode.into(),
+        ..Default::default()
+    };
+    p.api_key_variable = "RELAY_KEY".into();
+    p.name = "Relay".into();
+    p.base_url = base_url.into();
+    p
+}
+fn defined(id: &str, base_url: &str) -> config::Definition {
+    config::Definition {
+        id: id.into(),
+        base_url: Some(base_url.into()),
+        wire_api: None,
+        env_key: Some("RELAY_KEY".into()),
+        requires_openai_auth: None,
+    }
+}
+
+/// A provider named after a `config.toml` provider is sent to it; one given
+/// by its address reuses the provider at its gateway sending its key,
+/// whatever its name and whether its address ends in `/v1`, one of its name
+/// first, else is the one Copool writes, unless the user's own has its name.
+#[test]
+fn a_codex_provider_reuses_the_configs_provider_at_its_gateway_else_one_is_written() {
+    use sub2api::{target, Target, PROVIDER_AMBIGUOUS, PROVIDER_CONFLICT};
+    let root = "https://relay.example.com";
+    let named = relay("", "");
+    let own = defined("relay", "https://other.example.com/v1");
+    assert_eq!(
+        target(&[own.clone()], &named),
+        Ok(Target::Reused(own.clone()))
+    );
+    assert!(target(&[], &named).is_err());
+    let address = relay("address", root);
+    let mine = defined("mine", "https://relay.example.com/v1/");
+    assert_eq!(
+        target(&[mine.clone()], &address),
+        Ok(Target::Reused(mine.clone()))
+    );
+    let bare = defined("bare", root);
+    assert_eq!(
+        target(&[bare.clone()], &address),
+        Ok(Target::Reused(bare.clone()))
+    );
+    let at_gateway = defined("Relay", root);
+    assert_eq!(
+        target(&[mine.clone(), at_gateway.clone()], &address),
+        Ok(Target::Reused(at_gateway))
+    );
+    assert_eq!(
+        target(&[mine.clone(), bare], &address),
+        Err(PROVIDER_AMBIGUOUS.to_owned())
+    );
+    // One at its gateway with another key is another provider's: its own
+    // is written beside it.
+    let mut other_key = address.clone();
+    other_key.api_key_variable = "TEAM_KEY".into();
+    assert!(matches!(
+        target(&[mine.clone()], &other_key),
+        Ok(Target::Written(d)) if d.env_key.as_deref() == Some("TEAM_KEY")
+    ));
+    // None at its gateway: written under its name, unless one of the user's
+    // has the name, or the name is the official provider's.
+    assert_eq!(
+        target(&[], &address),
+        Ok(Target::Written(config::Definition {
+            id: "Relay".into(),
+            base_url: Some(format!("{root}/v1")),
+            wire_api: Some("responses".into()),
+            env_key: Some("RELAY_KEY".into()),
+            requires_openai_auth: None,
+        }))
+    );
+    assert_eq!(target(&[own], &address), Err(PROVIDER_CONFLICT.to_owned()));
+    let mut official = address.clone();
+    official.name = "OpenAI".into();
+    assert_eq!(target(&[], &official), Err(PROVIDER_CONFLICT.to_owned()));
+    // A CLIProxyAPI record kept from before Codex's were given by their
+    // address, nor their address shared, is given its management site's
+    // server and the variable every pool's form gives.
+    let mut kept = relay("", "");
+    kept.kind = crate::provider_registry::Kind::CliProxyApi;
+    kept.api_key_variable.clear();
+    let mut shared = crate::cliproxyapi::shared::Shared::default();
+    shared.admin_base_url = "http://127.0.0.1:8317/v8/management".into();
+    shared.apply(&mut kept);
+    assert!(matches!(
+        target(&[], &kept),
+        Ok(Target::Written(d)) if d.base_url.as_deref() == Some("http://127.0.0.1:8317/v1")
+            && d.env_key.as_deref() == Some("CLIPROXYAPI_API_KEY")
+    ));
+    // Addresses are the same as a request reaches them: an IP written short,
+    // a host's case, a port implied.
+    kept.base_url = "http://127.0.01:8317".into();
+    let mut own = defined("localCPA", "http://127.0.0.1:8317/v1");
+    own.env_key = Some("CLIPROXYAPI_API_KEY".into());
+    assert_eq!(target(&[own.clone()], &kept), Ok(Target::Reused(own)));
+    let mut named = address.clone();
+    named.base_url = "HTTPS://Relay.Example.com:443".into();
+    let at = defined("at", "https://relay.example.com/v1");
+    assert_eq!(target(&[at.clone()], &named), Ok(Target::Reused(at)));
+}
+
+/// A switch to a card of a provider given by its address writes its model
+/// provider once a new shell exports its key, and selects it; another
+/// switch to it reuses it; a switch to an account removes it, and the
+/// `config.toml` is as it was but for the official provider. One whose key
+/// nothing exports, or whose name the user's own provider has, changes
+/// nothing.
+#[tokio::test]
+async fn a_provider_given_by_its_address_is_written_and_removed_with_its_switch() {
+    use crate::login_store::suite::Fixture as _;
+    let f = Fixture::open(false).await;
+    let config = f.app.codex_config_path();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let before = "model = \"gpt\"\n";
+    std::fs::write(&config, before).unwrap();
+    let saved = f
+        .app
+        .save_provider(
+            Pool::Codex,
+            json!({"name": "Relay", "mode": "address", "baseURL": "https://relay.example.com/v1/",
+                "apiKeyVariable": "COPOOL_TEST_RELAY_KEY", "username": "admin", "password": "p"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["baseURL"], "https://relay.example.com");
+    let id = saved["id"].as_str().unwrap().to_owned();
+    f.app
+        .registry(Pool::Codex)
+        .edit_member(&id, &mut |m: &mut crate::provider_accounts::Member| {
+            m.imported = vec![7];
+            m.cached = vec![serde_json::from_value(
+                json!({"id": 7, "name": "Seven", "accountType": "oauth", "status": "active"}),
+            )
+            .unwrap()];
+        })
+        .await
+        .unwrap();
+    let card = f.app.provider_cards(Pool::Codex, None).unwrap()[0]
+        .id
+        .clone();
+    // Nothing exports its key yet.
+    assert_eq!(
+        f.app.switch_account(Pool::Codex, &card).await.unwrap_err(),
+        sub2api::API_KEY_MISSING
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+    // Codex loads its `.env`, as a new shell's exports.
+    std::fs::write(config.with_file_name(".env"), "COPOOL_TEST_RELAY_KEY=key\n").unwrap();
+    f.app.switch_account(Pool::Codex, &card).await.unwrap();
+    let written = config::definitions(&config)
+        .into_iter()
+        .find(|d| d.id == "Relay")
+        .unwrap();
+    assert_eq!(
+        written.base_url.as_deref(),
+        Some("https://relay.example.com/v1")
+    );
+    assert_eq!(written.env_key.as_deref(), Some("COPOOL_TEST_RELAY_KEY"));
+    assert_eq!(config::resolve_path(&config).id, "Relay");
+    assert_eq!(f.app.codex_provider_in_use().unwrap(), Some(id.clone()));
+    assert_eq!(
+        f.app.codex_load().unwrap().written_provider,
+        Some(written.clone())
+    );
+    // Again: the one written is reused, and still Copool's.
+    f.app.switch_account(Pool::Codex, &card).await.unwrap();
+    assert_eq!(f.app.codex_load().unwrap().written_provider, Some(written));
+    // An account's switch takes it away.
+    let login = Fixture::login("alice", "access-alice", now_unix_seconds() + 3600);
+    f.app
+        .import_json(Pool::Codex, &login.to_string())
+        .await
+        .unwrap();
+    f.app
+        .switch_account(Pool::Codex, &f.id_of("alice"))
+        .await
+        .unwrap();
+    assert_eq!(
+        config::read(&config).unwrap().trim(),
+        "model = \"gpt\"\n\nmodel_provider = \"openai\""
+    );
+    assert_eq!(f.app.codex_load().unwrap().written_provider, None);
+    // The user's own provider of its name, at another gateway, is kept.
+    let own = "model_provider = \"openai\"\n[model_providers.relay]\nbase_url = \"https://own.example\"\n";
+    std::fs::write(&config, own).unwrap();
+    assert_eq!(
+        f.app.switch_account(Pool::Codex, &card).await.unwrap_err(),
+        sub2api::PROVIDER_CONFLICT
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), own);
+}
+
+/// A provider Codex uses that goes, its last card deleted or itself
+/// removed, takes Codex back to the official provider and the model
+/// provider Copool wrote for it away; a card deleted beside another keeps
+/// Codex on it.
+#[tokio::test]
+async fn a_provider_in_use_that_goes_takes_codex_off_it() {
+    use crate::login_store::suite::Fixture as _;
+    let f = Fixture::open(false).await;
+    let config = f.app.codex_config_path();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "model = \"gpt\"\n").unwrap();
+    std::fs::write(config.with_file_name(".env"), "COPOOL_TEST_GONE_KEY=key\n").unwrap();
+    let saved = f
+        .app
+        .save_provider(
+            Pool::Codex,
+            json!({"name": "Gone", "mode": "address", "baseURL": "https://gone.example.com",
+                "apiKeyVariable": "COPOOL_TEST_GONE_KEY", "username": "admin", "password": "p"}),
+        )
+        .await
+        .unwrap();
+    let id = saved["id"].as_str().unwrap().to_owned();
+    let cards = |ids: Vec<i64>| {
+        let id = id.clone();
+        let app = &f.app;
+        async move {
+            app.registry(Pool::Codex)
+                .edit_member(&id, &mut |m: &mut crate::provider_accounts::Member| {
+                    m.removed.clear();
+                    m.imported = ids.clone();
+                    m.cached = ids
+                        .iter()
+                        .map(|n| {
+                            serde_json::from_value(json!({"id": n, "name": format!("Card {n}"),
+                                "accountType": "oauth", "status": "active"}))
+                            .unwrap()
+                        })
+                        .collect();
+                })
+                .await
+                .unwrap();
+            let mut ids: Vec<String> = app
+                .provider_cards(Pool::Codex, None)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.id)
+                .collect();
+            ids.sort();
+            ids
+        }
+    };
+    let left = "model = \"gpt\"\n\nmodel_provider = \"openai\"";
+    let ids = cards(vec![7, 8]).await;
+    f.app.switch_account(Pool::Codex, &ids[0]).await.unwrap();
+    assert_eq!(config::resolve_path(&config).id, "Gone");
+    // Another card stays to be on it for.
+    f.app.delete_account(Pool::Codex, &ids[0]).await.unwrap();
+    assert_eq!(f.app.codex_provider_in_use().unwrap(), Some(id.clone()));
+    assert!(f.app.codex_load().unwrap().written_provider.is_some());
+    // The last one goes.
+    f.app.delete_account(Pool::Codex, &ids[1]).await.unwrap();
+    assert_eq!(config::read(&config).unwrap().trim(), left);
+    assert_eq!(f.app.codex_load().unwrap().written_provider, None);
+    // So does the provider itself.
+    let ids = cards(vec![9]).await;
+    f.app.switch_account(Pool::Codex, &ids[0]).await.unwrap();
+    assert_eq!(config::resolve_path(&config).id, "Gone");
+    f.app.remove_provider(Pool::Codex, &id).await.unwrap();
+    assert_eq!(config::read(&config).unwrap().trim(), left);
+    assert_eq!(f.app.codex_load().unwrap().written_provider, None);
+    // One Codex does not use is removed without touching `config.toml`.
+    std::fs::write(&config, "model_provider = \"mine\"\n").unwrap();
+    f.app
+        .remove_provider(Pool::Codex, "no-such-provider")
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        "model_provider = \"mine\"\n"
     );
 }

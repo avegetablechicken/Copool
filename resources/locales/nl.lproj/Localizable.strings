@@ -41,6 +41,16 @@
 "settings.sub2api.default_provider" = "Huidige standaardprovider";
 "settings.sub2api.provider_id" = "Naam";
 "settings.sub2api.provider_id_placeholder" = "Moet overeenkomen met de Provider-naam in de Codex-config";
+"settings.sub2api.codex_name" = "Naam";
+"settings.sub2api.codex_name_placeholder" = "Naam in de Codex-configuratie, zo nodig geschreven";
+"settings.sub2api.codex_base_url" = "API-URL";
+"settings.sub2api.codex_base_url_placeholder" = "https://api.example";
+"settings.sub2api.codex_api_key_variable" = "API-sleutel";
+"settings.sub2api.codex_api_key_variable_placeholder" = "CODEX_SUB2API_API_KEY";
+"error.codex.sub2api_api_key_missing" = "De API-sleutelvariabele van de provider is niet geëxporteerd; exporteer die in je shell voordat je naar een Sub2api-kaart wisselt";
+"error.codex.api_key_variable_invalid" = "Vul de naam in van de variabele met de API-sleutel, zoals CODEX_SUB2API_API_KEY, niet de sleutel zelf";
+"error.codex.provider_conflict" = "De config.toml van Codex heeft al een modelprovider met deze naam op een ander adres; hernoem de provider of bewerk config.toml";
+"error.codex.provider_ambiguous" = "Meerdere modelproviders in de config.toml van Codex gebruiken dit adres; geef de provider de naam van een ervan";
 "settings.sub2api.admin_base_url" = "Beheersite";
 "settings.sub2api.admin_base_url_placeholder" = "Laat leeg om af te leiden uit het API-adres";
 "settings.sub2api.codex_admin_base_url_placeholder" = "Laat leeg om af te leiden uit de Codex-provider-URL";
@@ -494,15 +504,18 @@
 "settings.sub2api.claude_help" = "Zoekt op naam recursief naar de bron-JSON in de Claude-configuratiemap, met voorrang voor settings-bestanden. Wisselen kopieert de bron naar de hoofd-settings.json. Een lege beheer-URL wordt uit de bron afgeleid.";
 "settings.sub2api.claude_settings" = "Instellingen";
 "settings.sub2api.claude_settings_placeholder" = "Naam of pad, bijv. myServer of ~/.claude/profiles/myServer.json";
+"settings.sub2api.claude_settings_admin_base_url_placeholder" = "Laat leeg om af te leiden uit het adres in het instellingenbestand";
+"error.claude.provider_settings_ambiguous" = "Meerdere Claude-instellingenbestanden verwijzen naar het adres van deze provider; geef de provider de naam van een ervan";
 "settings.sub2api.choose_settings_file" = "Instellingenbestand kiezen";
 "settings.sub2api.claude_base_url" = "API-URL";
 "settings.sub2api.claude_base_url_placeholder" = "https://api.example";
 "settings.sub2api.claude_api_key" = "API-sleutel";
 "settings.sub2api.claude_api_key_placeholder" = "Een Sub2api-API-sleutel (sk-…)";
 "settings.sub2api.claude_api_key_keep" = "Leeg laten om de opgeslagen sleutel te behouden";
-"settings.sub2api.claude_mode" = "Configureren met";
-"settings.sub2api.claude_mode_settings" = "Instellingenbestand";
-"settings.sub2api.claude_mode_address" = "API-URL";
+"settings.sub2api.mode" = "Configureren met";
+"settings.sub2api.mode_settings" = "Instellingenbestand";
+"settings.sub2api.mode_address" = "API-URL";
+"settings.sub2api.mode_config" = "Providernaam";
 "settings.sub2api.claude_name" = "Naam";
 "settings.sub2api.claude_name_placeholder" = "Een naam voor deze Sub2api-provider";
 "settings.sub2api.claude_api_key_variable" = "API-sleutel";
@@ -611,7 +624,7 @@
 
 "settings.cliproxyapi.name" = "Naam";
 "settings.cliproxyapi.management_key" = "Beheersleutel";
-"settings.cliproxyapi.codex_hint" = "Codex schakelt over naar de modelprovider met deze naam in config.toml.";
+"settings.cliproxyapi.codex_hint" = "Codex gebruikt een modelprovider met dit API-adres in config.toml, anders schrijft Copool er een onder deze naam.";
 "settings.cliproxyapi.base_url" = "API-adres";
 "settings.cliproxyapi.base_url_placeholder" = "https://api.example";
 "settings.cliproxyapi.api_key_variable" = "API-sleutel";

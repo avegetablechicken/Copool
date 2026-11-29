@@ -53,18 +53,33 @@ test("Antigravity's Sub2api form keeps agy's key out and its password secret", (
   assert.equal(providers.name({ id: "p", name: "Relay" }), "Relay");
 });
 
-test("Codex's Sub2api form names the Codex configuration's provider and keeps its password secret", () => {
+test("Codex's Sub2api form gives its address, or names the Codex configuration's provider, and keeps its password secret", () => {
   const { Providers } = require("../ui/controllers.js");
   const providers = new Providers(null, "codex");
+  assert.deepEqual(providers.modes(), ["address", "config"]);
+  // A new one is given by its address, as the other pools' are.
+  const id = providers.add();
+  const draft = providers.providers.get(id);
+  assert.equal(providers.mode(draft), "address");
   assert.deepEqual(
-    providers.fields().map(({ key, label }) => [key, label]),
+    providers.fields(draft).map(({ key, label }) => [key, label]),
+    [["name", "settings.sub2api.codex_name"], ["baseURL", "settings.sub2api.codex_base_url"],
+      ["apiKeyVariable", "settings.sub2api.codex_api_key_variable"],
+      ["adminBaseURL", "settings.sub2api.admin_base_url"],
+      ["username", "settings.sub2api.username"], ["password", "settings.sub2api.password"]],
+  );
+  assert.equal(providers.fields(draft)[3].placeholder, "settings.sub2api.admin_base_url_placeholder");
+  // One saved before there was a choice names its `config.toml` provider,
+  // from whose URL its admin site, left blank, is derived.
+  const named = { id: "old", name: "relay" };
+  assert.equal(providers.mode(named), "config");
+  assert.deepEqual(
+    providers.fields(named).map(({ key, label }) => [key, label]),
     [["name", "settings.sub2api.provider_id"], ["adminBaseURL", "settings.sub2api.admin_base_url"],
       ["username", "settings.sub2api.username"], ["password", "settings.sub2api.password"]],
   );
-  // Its admin site, left blank, is derived from its `config.toml` provider.
-  assert.equal(providers.fields()[1].placeholder, "settings.sub2api.codex_admin_base_url_placeholder");
+  assert.equal(providers.fields(named)[1].placeholder, "settings.sub2api.codex_admin_base_url_placeholder");
   assert.deepEqual(providers.form.secrets, ["password"]);
-  const id = providers.add();
   assert.equal(providers.providers.get(id).name, "");
   assert.equal("providerID" in providers.providers.get(id), false);
   assert.equal(providers.key({ id: "p", name: "my" }), "p");
@@ -95,4 +110,9 @@ test("Claude providers keep the selected source across saving and reopening the 
   assert.equal(providers.providers.get("old").mode, undefined);
   assert.equal(providers.providers.get("old").settings, "Team");
   assert.deepEqual(providers.form.sourceFields.settings.map(([key]) => key), ["settings"]);
+  // Configured by a settings file, its admin site is derived from the file's address.
+  assert.deepEqual(providers.modes(), ["address", "settings"]);
+  assert.equal(providers.mode(legacy), "settings");
+  assert.equal(providers.fields(legacy).find((f) => f.key === "adminBaseURL").placeholder,
+    "settings.sub2api.claude_settings_admin_base_url_placeholder");
 });

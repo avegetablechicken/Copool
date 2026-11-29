@@ -341,14 +341,80 @@ fn followed(path: &Path) -> std::path::PathBuf {
     }
     path
 }
-pub fn switch(path: &Path, provider: &str) -> Result<(), String> {
-    let path = &followed(path);
-    let raw = match fs::read_to_string(path) {
-        Ok(v) => v,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.to_string()),
+/// The model provider table a definition gives, as Copool writes it for a
+/// provider given by its address: Codex sends the Responses API to its
+/// gateway, with the key its variable holds.
+pub fn with_table(raw: &str, definition: &Definition) -> Result<String, String> {
+    let mut doc = raw.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+    let providers = doc
+        .entry("model_providers")
+        .or_insert_with(|| {
+            let mut table = toml_edit::Table::new();
+            table.set_implicit(true);
+            Item::Table(table)
+        })
+        .as_table_like_mut()
+        .ok_or("The Codex configuration's model_providers is not a table")?;
+    let mut table = toml_edit::Table::new();
+    table.insert("name", toml_edit::value(definition.id.as_str()));
+    for (key, value) in [
+        ("base_url", &definition.base_url),
+        ("wire_api", &definition.wire_api),
+        ("env_key", &definition.env_key),
+    ] {
+        if let Some(value) = value {
+            table.insert(key, toml_edit::value(value.as_str()));
+        }
+    }
+    providers.insert(&definition.id, Item::Table(table));
+    Ok(doc.to_string())
+}
+/// The configuration without the model provider table Copool wrote
+/// (`written`), unless it was edited since: its gateway or key variable is
+/// not the one written.
+pub fn without_table(raw: &str, written: &Definition) -> Result<String, String> {
+    let mut doc = raw.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+    let current = definition(&doc, &written.id);
+    let unchanged = current.base_url
+        == written
+            .base_url
+            .as_deref()
+            .map(|s| s.trim_matches('/').to_owned())
+        && current.env_key == written.env_key;
+    let Some(providers) = doc
+        .get_mut("model_providers")
+        .and_then(Item::as_table_like_mut)
+    else {
+        return Ok(raw.into());
     };
-    let updated = updating(&raw, provider)?;
+    let Some(key) = providers
+        .iter()
+        .map(|(key, _)| key.to_owned())
+        .find(|key| key.eq_ignore_ascii_case(&written.id))
+    else {
+        return Ok(raw.into());
+    };
+    if !unchanged {
+        return Ok(raw.into());
+    }
+    providers.remove(&key);
+    Ok(doc.to_string())
+}
+/// The configuration's text, through any symbolic links; none is empty.
+pub fn read(path: &Path) -> Result<String, String> {
+    match fs::read_to_string(followed(path)) {
+        Ok(v) => Ok(v),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+pub fn switch(path: &Path, provider: &str) -> Result<(), String> {
+    write(path, &updating(&read(path)?, provider)?)
+}
+/// Replaces the configuration, through any symbolic links, keeping its
+/// permissions.
+pub fn write(path: &Path, updated: &str) -> Result<(), String> {
+    let path = &followed(path);
     let parent = path.parent().ok_or("Invalid Codex config path")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let permissions = fs::metadata(path).ok().map(|m| m.permissions());
@@ -393,6 +459,35 @@ mod tests {
         // A profile without its own provider uses the root assignment.
         let raw = "profile = \"work\"\n[profiles.work]\nmodel = \"m\"\n";
         assert_eq!(resolve(&updating(raw, "new").unwrap()).id, "new");
+    }
+
+    #[test]
+    fn a_written_table_is_removed_unless_edited_since() {
+        let written = Definition {
+            id: "Relay".into(),
+            base_url: Some("https://relay.example.com/v1".into()),
+            wire_api: Some("responses".into()),
+            env_key: Some("RELAY_KEY".into()),
+            requires_openai_auth: None,
+        };
+        let raw = "model = \"m\"\n\n[model_providers.own]\nbase_url = \"https://own.example\"\n";
+        let with = with_table(raw, &written).unwrap();
+        let defined = definitions_of(&with);
+        assert_eq!(defined.iter().find(|d| d.id == "Relay"), Some(&written));
+        assert_eq!(without_table(&with, &written).unwrap(), raw);
+        // Into a configuration without providers, and out of it again.
+        let with = with_table("", &written).unwrap();
+        assert!(with.contains("[model_providers.Relay]"), "{with}");
+        assert_eq!(without_table(&with, &written).unwrap().trim(), "");
+        // One the user changed stays.
+        let edited = with.replace("RELAY_KEY", "MINE");
+        assert_eq!(without_table(&edited, &written).unwrap(), edited);
+    }
+    fn definitions_of(raw: &str) -> Vec<Definition> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, raw).unwrap();
+        definitions(&path)
     }
 
     #[test]

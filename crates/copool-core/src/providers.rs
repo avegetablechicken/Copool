@@ -118,6 +118,10 @@ impl Application {
     /// from every pool.
     pub async fn remove_provider(&self, pool: Pool, id: &str) -> Result<()> {
         let shared = self.cliproxyapi_providers()?.iter().any(|s| s.id == id);
+        // Off it first, while it is there to tell whether a tool uses it.
+        for other in Pool::ALL.into_iter().filter(|p| *p == pool || shared) {
+            self.ops(other).leave_provider(id).await?;
+        }
         self.registry(pool).remove(id).await?;
         if shared {
             for other in Pool::ALL.into_iter().filter(|p| *p != pool) {
@@ -206,6 +210,14 @@ impl Application {
     }
     pub(crate) async fn delete_card(&self, pool: Pool, id: &str) -> Result<()> {
         let (member, account) = self.card(pool, id)?;
+        // Its provider's last card leaves no card to stay on it for.
+        let last = !member
+            .cached
+            .iter()
+            .any(|a| a.id != account.id && a.status.eq_ignore_ascii_case("active"));
+        if last {
+            self.ops(pool).leave_provider(&member.key).await?;
+        }
         self.edit_member(pool, &member.key, |m| {
             m.imported.retain(|v| *v != account.id);
             m.cached.retain(|a| a.id != account.id);

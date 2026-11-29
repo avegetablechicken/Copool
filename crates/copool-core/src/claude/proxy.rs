@@ -1,9 +1,7 @@
 //! The Claude pool behind its API proxy: which logins and providers the
 //! engine routes to, how it renews a login, and Claude Code following the
 //! account the proxy chose. Routing itself is the engine's, as for Codex.
-use super::{
-    holds_tokens, settings_are_official, settings_source, KeychainAccess, Result, API_ROOT,
-};
+use super::{holds_tokens, settings_are_official, KeychainAccess, Result, API_ROOT};
 use crate::{
     application::Application,
     claude_api::text,
@@ -140,22 +138,18 @@ impl Application {
             .iter()
             .filter(|p| !p.imported_account_ids.is_empty())
         {
-            // An address's key is the one its variable holds in the user's
+            // The key of the settings file its switch merges, or an
+            // address's own, the one its variable holds in the user's
             // environment, sent as a bearer token.
-            let (base_url, key, header) = if provider.mode == "address" {
-                let Some(key) = self
-                    .claude_exported(super::sub2api::key_variable(provider))
-                    .filter(|key| !key.trim().is_empty())
-                else {
-                    continue;
-                };
-                (provider.base_url.clone(), key, "authorization")
-            } else {
-                let Ok(source) =
-                    settings_source::load(&location, &provider.name, &provider.settings_path)
-                else {
-                    continue;
-                };
+            let exported = (provider.mode == "address")
+                .then(|| self.claude_exported(super::sub2api::key_variable(provider)))
+                .flatten()
+                .filter(|key| !key.trim().is_empty());
+            let Ok(own) = super::sub2api::own_settings(&location, provider, exported.as_deref())
+            else {
+                continue;
+            };
+            let (base_url, key, header) = if let Some(source) = own {
                 let Some(key) = text(&source.document["env"][source.auth_key]) else {
                     continue;
                 };
@@ -165,6 +159,11 @@ impl Application {
                     "authorization"
                 };
                 (source.base_url, key, header)
+            } else {
+                let Some(key) = exported else {
+                    continue;
+                };
+                (provider.base_url.clone(), key, "authorization")
             };
             // A provider none of whose cards Sub2api still serves is no route,
             // as in the Antigravity proxy.

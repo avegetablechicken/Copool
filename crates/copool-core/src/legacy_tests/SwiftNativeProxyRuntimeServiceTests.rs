@@ -63,7 +63,7 @@ async fn testLoadCandidatesSkipsAProviderNoneOfWhoseAccountsSub2APIStillServes()
 fn store_provider(app: &Application, p: &ProviderRecord) {
     let mut store = crate::codex::load(&app.paths).unwrap();
     store.providers.retain(|v| v.id != p.id);
-    store.providers.push(p.clone());
+    store.providers.push(p.clone().into());
     crate::persistence::write_json(&app.paths.data_dir.join(crate::codex::FILE), &store).unwrap();
 }
 #[tokio::test]

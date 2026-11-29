@@ -10,7 +10,7 @@ pub mod config;
 mod sub2api;
 #[cfg(test)]
 pub(crate) use sub2api::CODEX_PROVIDERS_MIGRATED;
-pub(crate) use sub2api::{codex_providers, ProviderAdapter};
+pub(crate) use sub2api::{codex_providers, target, Provider, ProviderAdapter};
 mod import_login;
 mod proxy;
 mod workspace_directory;
@@ -23,7 +23,6 @@ use crate::{
     persistence::write_json,
     pool::{Edit, Hello, Pool, PoolOps, Response},
     pool_login::{codex, Identity},
-    provider_registry::ProviderRecord,
     utils::now_unix_seconds,
     vault::KeychainAccess,
 };
@@ -70,7 +69,11 @@ pub(crate) struct Store {
     /// The account whose login Codex was last seen to use.
     pub(crate) current_account_id: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) providers: Vec<ProviderRecord>,
+    pub(crate) providers: Vec<Provider>,
+    /// The model provider Copool wrote in `config.toml` for a provider
+    /// given by its address, removed when Codex is switched off it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) written_provider: Option<config::Definition>,
     /// The workspaces seen, those without an account included.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) workspace_directory: Vec<Value>,
@@ -187,6 +190,7 @@ pub(crate) fn migrate(paths: &Paths) -> Result<()> {
             .get("providers")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default(),
+        written_provider: None,
         workspace_directory: old
             .extra
             .get("workspaceDirectory")
@@ -362,6 +366,9 @@ impl PoolOps for CodexLogins<'_> {
     fn provider_in_use(&self) -> Option<String> {
         self.0.codex_provider_in_use().ok().flatten()
     }
+    fn leave_provider<'a>(&'a self, id: &'a str) -> Response<'a, ()> {
+        Box::pin(self.0.codex_leave_provider(id))
+    }
     fn authorize(&self) -> Response<'_, ()> {
         Box::pin(self.0.authorize_keychain())
     }
@@ -535,17 +542,17 @@ impl Application {
     ) -> Result<SwitchExecution> {
         let _op = self.codex.operations.lock().await;
         if crate::provider_accounts::is_card(Pool::Codex, id) {
-            let (provider, account) = self.card(Pool::Codex, id)?;
+            let (member, account) = self.card(Pool::Codex, id)?;
             if !account.status.eq_ignore_ascii_case("active") {
                 return Err("Account is deactivated".into());
             }
-            // Codex selects the `config.toml` provider it is named after.
-            config::switch(&self.codex_config_path(), &provider.name)?;
+            let provider = self.codex_provider(&member.key)?;
+            self.codex_select_provider(&provider).await?;
             self.publish();
             let turn = self.switch_turn(Pool::Codex).await;
             drop(_op);
             let mut execution = self.after_switch(turn, Pool::Codex, None).await?;
-            execution.provider = Some(provider.name);
+            execution.provider = Some(provider.record.name);
             return Ok(execution);
         }
         let target = self.codex_switch_login(id, access).await?;
@@ -571,20 +578,23 @@ impl Application {
                 live,
                 access,
                 "auth-before-switch.json",
-                |_| {
-                    let selected = config::resolve_path(&config);
-                    if selected.is_official() {
+                |store| {
+                    // Off its provider, and the one Copool wrote for it.
+                    let Some(text) =
+                        self.codex_leaving_provider(store.written_provider.as_ref())?
+                    else {
                         return Ok(None);
-                    }
-                    config::switch(&config, "openai")?;
-                    Ok(Some(selected.id))
+                    };
+                    let raw = config::read(&config)?;
+                    config::write(&config, &text)?;
+                    Ok(Some(raw))
                 },
                 |left: Option<String>| {
-                    if let Some(provider) = left {
-                        let _ = config::switch(&config, &provider);
+                    if let Some(raw) = left {
+                        let _ = config::write(&config, &raw);
                     }
                 },
-                |_| {},
+                |store| store.written_provider = None,
             )
             .await
     }

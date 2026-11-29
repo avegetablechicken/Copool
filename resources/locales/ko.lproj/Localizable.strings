@@ -41,6 +41,16 @@
 "settings.sub2api.default_provider" = "현재 기본 제공자";
 "settings.sub2api.provider_id" = "이름";
 "settings.sub2api.provider_id_placeholder" = "Codex 설정의 Provider 이름과 일치해야 합니다";
+"settings.sub2api.codex_name" = "이름";
+"settings.sub2api.codex_name_placeholder" = "필요하면 이 이름으로 Codex 설정에 씁니다";
+"settings.sub2api.codex_base_url" = "API URL";
+"settings.sub2api.codex_base_url_placeholder" = "https://api.example";
+"settings.sub2api.codex_api_key_variable" = "API 키";
+"settings.sub2api.codex_api_key_variable_placeholder" = "CODEX_SUB2API_API_KEY";
+"error.codex.sub2api_api_key_missing" = "제공자의 API 키 변수가 export되지 않았습니다. Sub2api 카드로 전환하기 전에 셸에서 export하세요";
+"error.codex.api_key_variable_invalid" = "API 키 자체가 아니라 API 키를 담은 변수 이름(예: CODEX_SUB2API_API_KEY)을 입력하세요";
+"error.codex.provider_conflict" = "Codex의 config.toml에 이름은 같고 주소가 다른 모델 공급자가 이미 있습니다. 공급자 이름을 바꾸거나 config.toml을 수정하세요";
+"error.codex.provider_ambiguous" = "Codex의 config.toml에 이 주소를 쓰는 모델 공급자가 여러 개 있습니다. 공급자 이름을 그중 하나로 지정하세요";
 "settings.sub2api.admin_base_url" = "관리 사이트";
 "settings.sub2api.admin_base_url_placeholder" = "비워 두면 API 주소에서 구합니다";
 "settings.sub2api.codex_admin_base_url_placeholder" = "비워 두면 Codex Provider URL에서 구합니다";
@@ -512,15 +522,18 @@
 "settings.sub2api.claude_help" = "이름으로 Claude 설정 디렉터리의 JSON을 재귀 검색하며 settings 파일을 우선합니다. 전환 시 원본 설정을 기본 settings.json에 복사합니다. 관리 URL을 비우면 원본에서 가져옵니다.";
 "settings.sub2api.claude_settings" = "설정";
 "settings.sub2api.claude_settings_placeholder" = "이름 또는 경로(예: myServer, ~/.claude/profiles/myServer.json)";
+"settings.sub2api.claude_settings_admin_base_url_placeholder" = "비워 두면 설정 파일의 주소에서 구합니다";
+"error.claude.provider_settings_ambiguous" = "이 공급자의 주소를 가리키는 Claude 설정 파일이 여러 개 있습니다. 공급자 이름을 그중 하나로 지정하세요";
 "settings.sub2api.choose_settings_file" = "설정 파일 선택";
 "settings.sub2api.claude_base_url" = "API URL";
 "settings.sub2api.claude_base_url_placeholder" = "https://api.example";
 "settings.sub2api.claude_api_key" = "API 키";
 "settings.sub2api.claude_api_key_placeholder" = "Sub2api API 키(sk-…)";
 "settings.sub2api.claude_api_key_keep" = "비워 두면 저장된 키를 유지합니다";
-"settings.sub2api.claude_mode" = "설정 방법";
-"settings.sub2api.claude_mode_settings" = "설정 파일";
-"settings.sub2api.claude_mode_address" = "API URL";
+"settings.sub2api.mode" = "설정 방법";
+"settings.sub2api.mode_settings" = "설정 파일";
+"settings.sub2api.mode_address" = "API URL";
+"settings.sub2api.mode_config" = "공급자 이름";
 "settings.sub2api.claude_name" = "이름";
 "settings.sub2api.claude_name_placeholder" = "이 Sub2api 공급자의 이름";
 "settings.sub2api.claude_api_key_variable" = "API 키";
@@ -631,7 +644,7 @@
 
 "settings.cliproxyapi.name" = "이름";
 "settings.cliproxyapi.management_key" = "관리 키";
-"settings.cliproxyapi.codex_hint" = "Codex는 config.toml에서 같은 이름의 모델 공급자로 전환합니다.";
+"settings.cliproxyapi.codex_hint" = "Codex는 config.toml에서 이 API 주소의 모델 공급자를 사용하며, 없으면 Copool이 이 이름으로 하나를 씁니다.";
 "settings.cliproxyapi.base_url" = "API 주소";
 "settings.cliproxyapi.base_url_placeholder" = "https://api.example";
 "settings.cliproxyapi.api_key_variable" = "API 키";

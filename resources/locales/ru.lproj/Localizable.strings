@@ -41,6 +41,16 @@
 "settings.sub2api.default_provider" = "Текущий провайдер по умолчанию";
 "settings.sub2api.provider_id" = "Название";
 "settings.sub2api.provider_id_placeholder" = "Должно совпадать с именем Provider в конфигурации Codex";
+"settings.sub2api.codex_name" = "Название";
+"settings.sub2api.codex_name_placeholder" = "Имя в конфигурации Codex, записывается при необходимости";
+"settings.sub2api.codex_base_url" = "URL API";
+"settings.sub2api.codex_base_url_placeholder" = "https://api.example";
+"settings.sub2api.codex_api_key_variable" = "API-ключ";
+"settings.sub2api.codex_api_key_variable_placeholder" = "CODEX_SUB2API_API_KEY";
+"error.codex.sub2api_api_key_missing" = "Переменная API-ключа провайдера не экспортирована; экспортируйте её в оболочке перед переключением на карточку Sub2api";
+"error.codex.api_key_variable_invalid" = "Укажите имя переменной с API-ключом, например CODEX_SUB2API_API_KEY, а не сам ключ";
+"error.codex.provider_conflict" = "В config.toml Codex уже есть провайдер моделей с этим именем и другим адресом; переименуйте провайдера или измените config.toml";
+"error.codex.provider_ambiguous" = "Этот адрес используют несколько провайдеров моделей в config.toml Codex; назовите провайдера по одному из них";
 "settings.sub2api.admin_base_url" = "Сайт управления";
 "settings.sub2api.admin_base_url_placeholder" = "Оставьте пустым, чтобы взять из адреса API";
 "settings.sub2api.codex_admin_base_url_placeholder" = "Оставьте пустым, чтобы взять из URL провайдера Codex";
@@ -494,15 +504,18 @@
 "settings.sub2api.claude_help" = "Ищет исходный JSON по имени в каталоге Claude и его подкаталогах, предпочитая файлы settings. При переключении копирует исходные настройки в основной settings.json. Пустой адрес API управления определяется по исходному файлу.";
 "settings.sub2api.claude_settings" = "Настройки";
 "settings.sub2api.claude_settings_placeholder" = "Имя или путь, например myServer или ~/.claude/profiles/myServer.json";
+"settings.sub2api.claude_settings_admin_base_url_placeholder" = "Оставьте пустым, чтобы взять из адреса файла настроек";
+"error.claude.provider_settings_ambiguous" = "На адрес этого провайдера указывают несколько файлов настроек Claude; назовите провайдера по одному из них";
 "settings.sub2api.choose_settings_file" = "Выбрать файл настроек";
 "settings.sub2api.claude_base_url" = "URL API";
 "settings.sub2api.claude_base_url_placeholder" = "https://api.example";
 "settings.sub2api.claude_api_key" = "API-ключ";
 "settings.sub2api.claude_api_key_placeholder" = "API-ключ Sub2api (sk-…)";
 "settings.sub2api.claude_api_key_keep" = "Оставьте пустым, чтобы сохранить ключ";
-"settings.sub2api.claude_mode" = "Способ настройки";
-"settings.sub2api.claude_mode_settings" = "Файл настроек";
-"settings.sub2api.claude_mode_address" = "URL API";
+"settings.sub2api.mode" = "Способ настройки";
+"settings.sub2api.mode_settings" = "Файл настроек";
+"settings.sub2api.mode_address" = "URL API";
+"settings.sub2api.mode_config" = "Имя провайдера";
 "settings.sub2api.claude_name" = "Название";
 "settings.sub2api.claude_name_placeholder" = "Название этого провайдера Sub2api";
 "settings.sub2api.claude_api_key_variable" = "API-ключ";
@@ -611,7 +624,7 @@
 
 "settings.cliproxyapi.name" = "Название";
 "settings.cliproxyapi.management_key" = "Ключ управления";
-"settings.cliproxyapi.codex_hint" = "Codex переключается на поставщика моделей с этим именем в config.toml.";
+"settings.cliproxyapi.codex_hint" = "Codex использует провайдера моделей с этим адресом API из config.toml, а если его нет, Copool записывает его под этим именем.";
 "settings.cliproxyapi.base_url" = "Адрес API";
 "settings.cliproxyapi.base_url_placeholder" = "https://api.example";
 "settings.cliproxyapi.api_key_variable" = "API-ключ";

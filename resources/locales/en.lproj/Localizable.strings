@@ -41,6 +41,16 @@
 "settings.sub2api.default_provider" = "Current default provider";
 "settings.sub2api.provider_id" = "Name";
 "settings.sub2api.provider_id_placeholder" = "Match the Provider name in Codex config";
+"settings.sub2api.codex_name" = "Name";
+"settings.sub2api.codex_name_placeholder" = "Codex config provider, written if needed";
+"settings.sub2api.codex_base_url" = "API URL";
+"settings.sub2api.codex_base_url_placeholder" = "https://api.example";
+"settings.sub2api.codex_api_key_variable" = "API Key";
+"settings.sub2api.codex_api_key_variable_placeholder" = "CODEX_SUB2API_API_KEY";
+"error.codex.sub2api_api_key_missing" = "The provider's API key variable is not exported; export it in your shell before switching to a Sub2api card";
+"error.codex.api_key_variable_invalid" = "Enter the name of the variable holding the API key, such as CODEX_SUB2API_API_KEY, not the key itself";
+"error.codex.provider_conflict" = "Codex's config.toml already has a model provider of this name at another address; rename the provider or edit config.toml";
+"error.codex.provider_ambiguous" = "Several model providers in Codex's config.toml are at this address; name the provider after one of them";
 "settings.sub2api.admin_base_url" = "Management site";
 "settings.sub2api.admin_base_url_placeholder" = "Leave blank to derive from the API address";
 "settings.sub2api.codex_admin_base_url_placeholder" = "Leave blank to derive from the Codex Provider URL";
@@ -522,15 +532,18 @@
 "settings.sub2api.claude_help" = "Uses the name to find a source JSON recursively in the Claude config directory (settings files first). Switching copies the source settings to the main settings.json. Leave the admin URL blank to derive it from the source.";
 "settings.sub2api.claude_settings" = "Settings";
 "settings.sub2api.claude_settings_placeholder" = "Name or path, e.g. myServer or ~/.claude/profiles/myServer.json";
+"settings.sub2api.claude_settings_admin_base_url_placeholder" = "Leave blank to derive from the settings file's address";
+"error.claude.provider_settings_ambiguous" = "Several Claude settings files route to this provider's address; name the provider after one of them";
 "settings.sub2api.choose_settings_file" = "Choose settings file";
 "settings.sub2api.claude_base_url" = "API URL";
 "settings.sub2api.claude_base_url_placeholder" = "https://api.example";
 "settings.sub2api.claude_api_key" = "API key";
 "settings.sub2api.claude_api_key_placeholder" = "A Sub2api API key (sk-…)";
 "settings.sub2api.claude_api_key_keep" = "Leave blank to keep the saved key";
-"settings.sub2api.claude_mode" = "Configure with";
-"settings.sub2api.claude_mode_settings" = "Settings file";
-"settings.sub2api.claude_mode_address" = "API URL";
+"settings.sub2api.mode" = "Configure with";
+"settings.sub2api.mode_settings" = "Settings file";
+"settings.sub2api.mode_address" = "API URL";
+"settings.sub2api.mode_config" = "Provider name";
 "settings.sub2api.claude_name" = "Name";
 "settings.sub2api.claude_name_placeholder" = "A name for this Sub2api provider";
 "settings.sub2api.claude_api_key_variable" = "API Key";
@@ -641,7 +654,7 @@
 
 "settings.cliproxyapi.name" = "Name";
 "settings.cliproxyapi.management_key" = "Management key";
-"settings.cliproxyapi.codex_hint" = "Codex switches to the model provider of this name in config.toml.";
+"settings.cliproxyapi.codex_hint" = "Codex uses a model provider at this API address in config.toml, else one Copool writes under this name.";
 "settings.cliproxyapi.base_url" = "API address";
 "settings.cliproxyapi.base_url_placeholder" = "https://api.example";
 "settings.cliproxyapi.api_key_variable" = "API Key";
