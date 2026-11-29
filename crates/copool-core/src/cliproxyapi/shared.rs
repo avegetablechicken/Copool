@@ -86,6 +86,9 @@ impl Application {
 /// The variable holding a CLIProxyAPI provider's API key, which every
 /// pool's tool sends, unless its form names another.
 pub(crate) const API_KEY_VARIABLE: &str = "CLIPROXYAPI_API_KEY";
+/// A form naming no variable's name for the API key, as a Sub2api form's
+/// is refused.
+pub(crate) const API_KEY_VARIABLE_INVALID: &str = "error.cliproxyapi.api_key_variable_invalid";
 /// A provider with the same management site and key is the same one.
 pub(crate) const DUPLICATE: &str = "error.cliproxyapi.duplicate_provider";
 
@@ -105,12 +108,12 @@ impl Application {
     /// The CLIProxyAPI providers for the settings, without their keys: what
     /// every pool shares of each, with the address its API is reached at
     /// (`baseURL`) and the variable holding its API key, as every pool's
-    /// switch takes them. Each is blank when its default is: the address
-    /// then follows the management site as the site is edited.
+    /// switch takes them, both as saved. The management site is blank when
+    /// it is the API address's, as a Sub2api form's left blank is, and
+    /// follows the address as the address is edited.
     pub fn cliproxyapi_provider_list(&self) -> Result<Value> {
         // Every pool's record names the same; Claude's is read.
-        let registry = self.registry(Pool::Claude);
-        let listed = registry.providers()?;
+        let listed = self.registry(Pool::Claude).providers()?;
         let providers = self
             .cliproxyapi_providers()?
             .into_iter()
@@ -128,37 +131,41 @@ impl Application {
                         .unwrap_or_default()
                         .to_owned()
                 };
-                let mut address = text("baseURL");
-                if address == registry.default_gateway(&shared)? {
-                    address.clear();
-                }
-                let mut variable = text("apiKeyVariable");
-                if variable == API_KEY_VARIABLE {
-                    variable.clear();
+                let address = text("baseURL");
+                if shared.admin_base_url == address {
+                    value["adminBaseURL"] = "".into();
                 }
                 value["baseURL"] = address.into();
-                value["apiKeyVariable"] = variable.into();
+                value["apiKeyVariable"] = text("apiKeyVariable").into();
                 Ok(value)
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(providers.into())
     }
     /// Saves a CLIProxyAPI provider for every pool: what they share, its
-    /// key (blank keeps the saved one), and the address of its API (blank:
-    /// its management site's root) and the variable holding its API key,
-    /// which every pool's switch takes, each pool's tool its own gateway
-    /// at that address. One with another's management site and key is refused, as
-    /// is a form any pool refuses, before any is saved.
+    /// key (blank keeps the saved one), its management site (blank: the
+    /// server its API is on, as a Sub2api form's), and the address of its
+    /// API and the variable holding its API key, which every pool's switch
+    /// takes, each pool's tool its own gateway at that address. One with
+    /// another's management site and key is refused, as is a form any pool
+    /// refuses, before any is saved.
     pub async fn save_cliproxyapi_provider(&self, draft: Value) -> Result<Value> {
         self.save_cliproxyapi_form(draft).await.map_err(own_error)
     }
     async fn save_cliproxyapi_form(&self, draft: Value) -> Result<Value> {
         let text = |key: &str| draft[key].as_str().unwrap_or_default().trim().to_owned();
         let id = text("id");
-        if text("adminBaseURL").is_empty() {
+        // The API's root, whichever pool's gateway was typed.
+        let address = crate::provider_registry::strip_suffix(&text("baseURL"), &["/v1"]);
+        if address.is_empty() {
             return Err("error.sub2api.configuration_incomplete".into());
         }
-        let site = crate::cliproxyapi::management_base(&text("adminBaseURL"))
+        // CLIProxyAPI serves its API and management API alike.
+        let admin = match text("adminBaseURL") {
+            site if site.is_empty() => address.clone(),
+            site => site,
+        };
+        let site = crate::cliproxyapi::management_base(&admin)
             .map_err(|_| "error.sub2api.invalid_base_url".to_owned())?;
         let key = match text("password") {
             key if key.is_empty() => self.secrets.get(&key_secret(&id))?.unwrap_or_default(),
@@ -171,18 +178,18 @@ impl Application {
                 return Err(DUPLICATE.into());
             }
         }
-        // The API's root, whichever pool's gateway was typed.
-        let address = crate::provider_registry::strip_suffix(&text("baseURL"), &["/v1"]);
+        let variable = crate::proxy_integration::key_variable_field(
+            &text("apiKeyVariable"),
+            Some(API_KEY_VARIABLE),
+            API_KEY_VARIABLE_INVALID,
+        )?;
         let form = || {
             json!({
                 "id": id, "kind": Kind::CliProxyApi.name(), "name": text("name"),
-                "adminBaseURL": text("adminBaseURL"),
+                "adminBaseURL": admin,
                 "allowInsecureTLS": draft["allowInsecureTLS"].as_bool().unwrap_or(false),
                 "mode": "address", "password": "",
-                "apiKeyVariable": match text("apiKeyVariable") {
-                    variable if variable.is_empty() => API_KEY_VARIABLE.to_owned(),
-                    variable => variable,
-                },
+                "apiKeyVariable": variable,
                 "baseURL": address,
             })
         };

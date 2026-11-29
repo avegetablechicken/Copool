@@ -173,9 +173,6 @@ pub(crate) trait ProviderRegistry: Send + Sync {
     /// Whether the pool would take a form, as its save checks it, without
     /// saving it or reading what is saved.
     fn check(&self, draft: Value) -> Result<()>;
-    /// The gateway the pool's tool is sent to for a CLIProxyAPI provider
-    /// whose form leaves it blank: the one its management site gives.
-    fn default_gateway(&self, shared: &Shared) -> Result<String>;
     /// Drops the pool's record of a provider alone, its secret kept.
     fn forget<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<()>>;
     /// Gives the pool's record of a CLIProxyAPI provider, if it keeps one,
@@ -474,9 +471,6 @@ impl<A: Adapter> ProviderRegistry for Registry<'_, A> {
     }
     fn save(&self, draft: Value) -> BoxFuture<'_, Result<Value>> {
         Box::pin(self.save_typed(draft))
-    }
-    fn default_gateway(&self, shared: &Shared) -> Result<String> {
-        Ok(self.fresh(shared)?.as_ref().base_url.clone())
     }
     fn check(&self, draft: Value) -> Result<()> {
         let draft = self.prepared(draft)?;
@@ -1121,8 +1115,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (app, secrets) = open(dir.path());
         let form = |name: &str, key: &str| {
-            json!({"name": name, "adminBaseURL": "http://cpa.example.com:8317", "password": key,
-                "apiKeyVariable": "CPA_KEY", "baseURL": ""})
+            json!({"name": name, "adminBaseURL": "", "password": key,
+                "apiKeyVariable": "CPA_KEY", "baseURL": "http://cpa.example.com:8317/v1"})
         };
         let saved = app
             .save_cliproxyapi_provider(form("Relay", "one"))
@@ -1139,10 +1133,12 @@ mod tests {
                 "{pool:?}"
             );
         }
-        // Its API follows the management site, as left blank.
-        assert_eq!(saved["baseURL"], "");
+        // Its API address is its root; its management site, left blank, is
+        // the server the API is on, listed blank.
+        assert_eq!(saved["baseURL"], "http://cpa.example.com:8317");
+        assert_eq!(saved["adminBaseURL"], "");
         assert_eq!(
-            app.registry(Pool::Claude).providers().unwrap()[0]["baseURL"],
+            app.cliproxyapi_providers().unwrap()[0].admin_base_url,
             "http://cpa.example.com:8317"
         );
         assert_eq!(
@@ -1191,8 +1187,8 @@ mod tests {
         edit["password"] = json!("");
         edit["apiKeyVariable"] = json!("");
         let edited = app.save_cliproxyapi_provider(edit).await.unwrap();
-        // A blank variable is the default one, shown blank.
-        assert_eq!(edited["apiKeyVariable"], "");
+        // A blank variable is the default one, shown as saved.
+        assert_eq!(edited["apiKeyVariable"], "CLIPROXYAPI_API_KEY");
         let grok = app.registry(Pool::Grok).providers().unwrap();
         let grok = grok
             .as_array()
@@ -1210,7 +1206,10 @@ mod tests {
         // A form a pool refuses saves nothing in any.
         let mut invalid = form("Third", "three");
         invalid["apiKeyVariable"] = json!("not a variable");
-        assert!(app.save_cliproxyapi_provider(invalid).await.is_err());
+        assert_eq!(
+            app.save_cliproxyapi_provider(invalid).await.unwrap_err(),
+            crate::cliproxyapi::shared::API_KEY_VARIABLE_INVALID
+        );
         assert_eq!(
             app.cliproxyapi_provider_list()
                 .unwrap()
@@ -1252,7 +1251,7 @@ mod tests {
         std::fs::create_dir_all(app.paths.data_dir.join("antigravity-accounts.json")).unwrap();
         assert!(app
             .save_cliproxyapi_provider(json!({"name": "Relay",
-                "adminBaseURL": "http://cpa.example.com:8317", "password": "key"}))
+                "baseURL": "http://cpa.example.com:8317", "password": "key"}))
             .await
             .is_err());
         assert!(app.cliproxyapi_providers().unwrap().is_empty());
@@ -1276,18 +1275,21 @@ mod tests {
     async fn a_refused_cliproxyapi_form_is_worded_as_cliproxyapis() {
         let dir = tempfile::tempdir().unwrap();
         let (app, _) = open(dir.path());
-        let form = |name: &str, site: &str, key: &str| json!({"name": name, "adminBaseURL": site, "password": key});
-        let site = "http://cpa.example.com:8317";
-        app.save_cliproxyapi_provider(form("Relay", site, "one"))
+        let form = |name: &str, address: &str, key: &str| json!({"name": name, "baseURL": address, "password": key});
+        let address = "http://cpa.example.com:8317";
+        app.save_cliproxyapi_provider(form("Relay", address, "one"))
             .await
             .unwrap();
+        let mut bad_site = form("Other", "http://other.example.com:8317", "two");
+        bad_site["adminBaseURL"] = json!("not a site");
         for (form, error) in [
             (
-                form("", site, "two"),
+                form("", address, "two"),
                 "error.cliproxyapi.configuration_incomplete",
             ),
+            // The management site, not the API address, may be left blank.
             (
-                form("Other", "", "two"),
+                json!({"name": "Other", "adminBaseURL": address, "password": "two"}),
                 "error.cliproxyapi.configuration_incomplete",
             ),
             (
@@ -1298,6 +1300,7 @@ mod tests {
                 form("Other", "not a site", "two"),
                 "error.cliproxyapi.invalid_base_url",
             ),
+            (bad_site, "error.cliproxyapi.invalid_base_url"),
             (
                 form("RELAY", "http://other.example.com:8317", "two"),
                 "error.cliproxyapi.duplicate_name",
@@ -1313,22 +1316,38 @@ mod tests {
         }
     }
 
-    // An API address its form leaves blank follows the management site:
-    // listed blank, every pool's gateway moves with the site; one typed,
-    // whichever pool's gateway it is, is every pool's and stays.
+    // A management site its form leaves blank follows the API address, as
+    // a Sub2api form's does: listed blank, every pool reaches the server
+    // the address is on; one typed is every pool's and stays.
     #[tokio::test]
-    async fn a_blank_api_address_follows_the_management_site() {
+    async fn a_blank_management_site_follows_the_api_address() {
         let dir = tempfile::tempdir().unwrap();
         let (app, _) = open(dir.path());
         let saved = app
             .save_cliproxyapi_provider(json!({"name": "Relay",
-                "adminBaseURL": "http://old.example.com:8317", "password": "key"}))
+                "baseURL": "http://old.example.com:8317/v1/", "password": "key"}))
             .await
             .unwrap();
-        assert_eq!(saved["baseURL"], "");
+        assert_eq!(saved["adminBaseURL"], "");
+        assert_eq!(saved["baseURL"], "http://old.example.com:8317");
+        let id = saved["id"].as_str().unwrap().to_owned();
+        let management =
+            |app: &Application| match app.registry(Pool::Codex).connection(&id).unwrap() {
+                Connection::CliProxyApi(c) => c.management,
+                Connection::Sub2api(_) => panic!("a Sub2api provider"),
+            };
+        assert_eq!(
+            management(&app),
+            "http://old.example.com:8317/v8/management"
+        );
         let mut edit = saved.clone();
-        edit["adminBaseURL"] = json!("http://new.example.com:8317");
+        edit["baseURL"] = json!("http://new.example.com:8317");
         let edited = app.save_cliproxyapi_provider(edit).await.unwrap();
+        assert_eq!(edited["adminBaseURL"], "");
+        assert_eq!(
+            management(&app),
+            "http://new.example.com:8317/v8/management"
+        );
         // Codex's gateway is its `config.toml` provider's.
         const TOOLS: [Pool; 3] = [Pool::Claude, Pool::Antigravity, Pool::Grok];
         let gateway = |pool| app.registry(pool).providers().unwrap()[0]["baseURL"].clone();
@@ -1336,14 +1355,19 @@ mod tests {
             assert_eq!(gateway(pool), "http://new.example.com:8317", "{pool:?}");
         }
         let mut typed = edited.clone();
-        typed["baseURL"] = json!("http://api.example.com/v1/");
+        typed["adminBaseURL"] = json!("http://admin.example.com:8317");
         let typed = app.save_cliproxyapi_provider(typed).await.unwrap();
-        assert_eq!(typed["baseURL"], "http://api.example.com");
+        assert_eq!(typed["adminBaseURL"], "http://admin.example.com:8317");
         let mut moved = typed.clone();
-        moved["adminBaseURL"] = json!("http://third.example.com:8317");
-        app.save_cliproxyapi_provider(moved).await.unwrap();
+        moved["baseURL"] = json!("http://third.example.com:8317");
+        let moved = app.save_cliproxyapi_provider(moved).await.unwrap();
+        assert_eq!(moved["adminBaseURL"], "http://admin.example.com:8317");
+        assert_eq!(
+            management(&app),
+            "http://admin.example.com:8317/v8/management"
+        );
         for pool in TOOLS {
-            assert_eq!(gateway(pool), "http://api.example.com", "{pool:?}");
+            assert_eq!(gateway(pool), "http://third.example.com:8317", "{pool:?}");
         }
     }
 
@@ -1669,8 +1693,8 @@ mod tests {
         let (app, _) = open(dir.path());
         let saved = app
             .save_cliproxyapi_provider(json!({"name": "Relay",
-                "adminBaseURL": "http://cpa.example.com:8317", "password": "one",
-                "apiKeyVariable": "CPA_KEY", "baseURL": ""}))
+                "adminBaseURL": "", "password": "one",
+                "apiKeyVariable": "CPA_KEY", "baseURL": "http://cpa.example.com:8317"}))
             .await
             .unwrap();
         let id = saved["id"].as_str().unwrap().to_owned();

@@ -73,24 +73,34 @@ const proxyControllers = Object.fromEntries(
   }),
 );
 let proxyController = proxyControllers[proxyPool];
-/// `placeholder`, when given, is its text as is ("" for none) instead of
-/// the label's own; a saved password's keeps the saved one all the same.
-function providerField(form, provider, key, label, type, saved, keep, { placeholder } = {}) {
+/// A field of a provider's form, Sub2api's or CLIProxyAPI's, as its
+/// controller describes it (`formField` in controllers.js).
+function providerField(form, provider, field, saved) {
   const row = el("label", "row provider-field");
-  row.append(el("span", "", tr(label)));
+  row.append(el("span", "", tr(field.label)));
   const input = el("input");
-  input.type = type || "text";
-  input.required = label === "settings.sub2api.grok_api_key_variable";
-  input.value = provider[key] || "";
-  input.autocomplete = type === "password" ? "new-password" : "off";
-  input.setAttribute("aria-label", tr(label));
-  input.oninput = () => (provider[key] = input.value);
+  input.type = field.type;
+  input.required = field.required;
+  input.value = provider[field.key] || "";
+  input.autocomplete = field.type === "password" ? "new-password" : "off";
+  input.setAttribute("aria-label", tr(field.label));
+  input.oninput = () => (provider[field.key] = input.value);
   // Only a saved provider has a password to keep, as in the SwiftUI form.
-  if (type === "password" && saved) input.placeholder = tr(keep);
-  else input.placeholder = placeholder ?? tr(`${label}_placeholder`);
+  if (field.type === "password" && saved) input.placeholder = tr(field.keep);
+  else input.placeholder = field.placeholder ? tr(field.placeholder) : "";
   row.append(input);
   form.append(row);
   return input;
+}
+/// A provider form's fields, in its body or the group each names; returns
+/// their inputs by key.
+function providerFields(body, provider, fields, saved) {
+  const credentials = el("div", "provider-credentials");
+  const inputs = {};
+  for (const field of fields)
+    inputs[field.key] = providerField(field.group === "credentials" ? credentials : body, provider, field, saved);
+  if (credentials.childElementCount) body.append(credentials);
+  return inputs;
 }
 /// The Claude settings file a provider names, typed or chosen with a
 /// button inside its field.
@@ -231,13 +241,8 @@ function renderProviders(target = null) {
         rerender,
         fill(body) {
           const mode = target === "claude" ? claudeProviderMode(body, provider, rerender) : null;
-          const credentials = el("div", "provider-credentials");
-          for (const [key, label, type, keep] of providers.fields(provider, mode)) {
-            const group = key === "username" || key === "password" ? credentials : body;
-            providerField(group, provider, key, label, type, saved, keep);
-            if (key === "settings") settingsFileButton(body.lastElementChild, provider, rerender);
-          }
-          body.append(credentials);
+          const inputs = providerFields(body, provider, providers.fields(provider, mode), saved);
+          if (inputs.settings) settingsFileButton(inputs.settings.parentElement, provider, rerender);
         },
       });
     }),
@@ -268,16 +273,7 @@ function renderCliProxyApiProviders() {
         savedNotice: "settings.notice.cliproxyapi_saved",
         rerender,
         fill(body) {
-          const inputs = {};
-          for (const [key, label, type] of cliProxyApiProviders.fields())
-            inputs[key] = providerField(body, provider, key, label, type, saved, "settings.cliproxyapi.management_key_keep", {
-              placeholder: cliProxyApiProviders.placeholder(key, provider),
-            });
-          // The API address left blank is the management site's root,
-          // shown once the site is confirmed (Enter or leaving it).
-          inputs.adminBaseURL.onchange = () => {
-            inputs.baseURL.placeholder = cliProxyApiProviders.placeholder("baseURL", provider);
-          };
+          providerFields(body, provider, cliProxyApiProviders.fields(), saved);
           body.append(el("p", "provider-hint", tr("settings.cliproxyapi.codex_hint")));
         },
       });

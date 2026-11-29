@@ -59,9 +59,21 @@ test("A pool's forms are its Sub2api providers', signed in by an administrator",
     assert.equal("kind" in sub2api, false, pool);
     const mode = pool === "claude" ? "address" : null;
     const fields = providers.fields(sub2api, mode);
-    assert.ok(fields.some(([key]) => key === "username"), pool);
-    assert.ok(fields.every(([, label]) => label.startsWith("settings.sub2api.")), pool);
-    assert.ok(fields.every(([, , , keep]) => keep === "settings.sub2api.password_keep"), pool);
+    assert.ok(fields.some(({ key }) => key === "username"), pool);
+    assert.ok(fields.every(({ label }) => label.startsWith("settings.sub2api.")), pool);
+    assert.ok(fields.every(({ keep }) => keep === "settings.sub2api.secret_keep"), pool);
+    const site = fields.find(({ key }) => key === "adminBaseURL");
+    assert.equal(site.label, "settings.sub2api.admin_base_url", pool);
+    assert.equal(site.placeholder, pool === "codex"
+      ? "settings.sub2api.codex_admin_base_url_placeholder"
+      : "settings.sub2api.admin_base_url_placeholder", pool);
+    assert.ok(fields.every((f) => f === site || f.placeholder === `${f.label}_placeholder`), pool);
+    // The administrator's sign-in is grouped apart, in every pool alike.
+    assert.deepEqual(fields.filter((f) => f.group === "credentials").map((f) => f.key),
+      ["username", "password"], pool);
+    // Only Grok's key variable, which has no default, must be named.
+    assert.deepEqual(fields.filter((f) => f.required).map((f) => f.key),
+      pool === "grok" ? ["apiKeyVariable"] : [], pool);
     assert.equal(providers.savedNotice(), "settings.notice.sub2api_saved");
     // A CLIProxyAPI provider's cards show here, but its form is every pool's.
     providers.accept([{ id: "cpa", kind: "cliproxyapi", name: "Relay" }]);
@@ -85,19 +97,29 @@ test("A CLIProxyAPI form is every pool's: what they share, one API address and k
   };
   const providers = new CliProxyApiProviders(invoke);
   await providers.load();
-  assert.deepEqual(providers.fields().map(([key]) => key), ["name", "adminBaseURL", "password", "baseURL", "apiKeyVariable"]);
-  assert.equal(providers.fields()[2][1], "settings.cliproxyapi.management_key");
+  const fields = providers.fields();
+  const field = (key) => fields.find((f) => f.key === key);
+  // In a Sub2api form's order: its API address and key variable, then its
+  // management site and key.
+  assert.deepEqual(fields.map(({ key }) => key), ["name", "baseURL", "apiKeyVariable", "adminBaseURL", "password"]);
+  assert.equal(field("password").label, "settings.cliproxyapi.management_key");
+  assert.equal(field("password").type, "password");
+  // The management site and its key are a Sub2api form's admin site, left
+  // blank derived from the API address, and kept secret as its password is.
+  assert.equal(field("adminBaseURL").label, "settings.sub2api.admin_base_url");
+  assert.equal(field("adminBaseURL").placeholder, "settings.sub2api.admin_base_url_placeholder");
+  assert.equal(field("password").keep, "settings.sub2api.secret_keep");
+  assert.ok(fields.every((f) => f.group === null));
+  // The key's variable is shown as a Sub2api form's: a text field whose
+  // placeholder is its default, which may be left blank.
+  const variable = field("apiKeyVariable");
+  assert.equal(variable.label, "settings.cliproxyapi.api_key_variable");
+  assert.equal(variable.type, "text");
+  assert.equal(variable.placeholder, "settings.cliproxyapi.api_key_variable_placeholder");
+  assert.equal(variable.required, false);
   const id = providers.add();
   const form = providers.providers.get(id);
   assert.equal(form.kind, "cliproxyapi");
-  // Only the API address has a placeholder: the management site's root.
-  assert.equal(providers.placeholder("baseURL", form), "");
-  form.adminBaseURL = " http://cpa.example.com:8317/v8/management/ ";
-  assert.equal(providers.placeholder("baseURL", form), "http://cpa.example.com:8317");
-  form.adminBaseURL = "http://cpa.example.com:8317";
-  assert.equal(providers.placeholder("baseURL", form), "http://cpa.example.com:8317");
-  for (const [key] of providers.fields())
-    if (key !== "baseURL") assert.equal(providers.placeholder(key, form), "", key);
   Object.assign(form, { name: "Relay", adminBaseURL: "http://a:8317", password: "key" });
   form.apiKeyVariable = "CPA_KEY";
   form.baseURL = "http://api.example.com";

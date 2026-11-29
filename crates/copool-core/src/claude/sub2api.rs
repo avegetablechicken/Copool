@@ -125,12 +125,11 @@ impl Adapter for ProviderAdapter<'_> {
             if draft.base_url.is_empty() {
                 return Err(CONFIGURATION_INCOMPLETE.into());
             }
-            draft.api_key_variable = match draft.api_key_variable.trim() {
-                "" => API_KEY.into(),
-                name if crate::proxy_integration::is_variable(name) => name.into(),
-                // A key typed here would be kept in plain text: never.
-                _ => return Err(API_KEY_VARIABLE_INVALID.into()),
-            };
+            draft.api_key_variable = crate::proxy_integration::key_variable_field(
+                &draft.api_key_variable,
+                Some(API_KEY),
+                API_KEY_VARIABLE_INVALID,
+            )?;
             draft.settings_path.clear();
         } else {
             draft.mode.clear();

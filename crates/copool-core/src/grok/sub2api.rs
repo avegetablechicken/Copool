@@ -420,7 +420,11 @@ impl Adapter for ProviderAdapter<'_> {
         if draft.base_url.is_empty() {
             return Err(CONFIGURATION_INCOMPLETE.into());
         }
-        draft.api_key_variable = key_variable(draft)?.to_owned();
+        draft.api_key_variable = crate::proxy_integration::key_variable_field(
+            &draft.api_key_variable,
+            None,
+            API_KEY_VARIABLE_INVALID,
+        )?;
         Ok(())
     }
     fn route(&self, p: &Provider) -> Result<Route> {

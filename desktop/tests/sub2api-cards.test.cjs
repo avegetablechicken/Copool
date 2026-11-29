@@ -39,7 +39,7 @@ test("Antigravity's Sub2api form keeps agy's key out and its password secret", (
   const { Providers } = require("../ui/controllers.js");
   const providers = new Providers(null, "antigravity");
   assert.deepEqual(
-    providers.form.fields.map(([key]) => key),
+    providers.fields().map(({ key }) => key),
     ["name", "baseURL", "apiKeyVariable", "adminBaseURL", "username", "password"],
   );
   // The key's variable is a name, shown as saved; the key is never asked.
@@ -57,10 +57,12 @@ test("Codex's Sub2api form names the Codex configuration's provider and keeps it
   const { Providers } = require("../ui/controllers.js");
   const providers = new Providers(null, "codex");
   assert.deepEqual(
-    providers.form.fields.map(([key, label]) => [key, label]),
-    [["name", "provider_id"], ["adminBaseURL", "admin_base_url"],
-      ["username", "username"], ["password", "password"]],
+    providers.fields().map(({ key, label }) => [key, label]),
+    [["name", "settings.sub2api.provider_id"], ["adminBaseURL", "settings.sub2api.admin_base_url"],
+      ["username", "settings.sub2api.username"], ["password", "settings.sub2api.password"]],
   );
+  // Its admin site, left blank, is derived from its `config.toml` provider.
+  assert.equal(providers.fields()[1].placeholder, "settings.sub2api.codex_admin_base_url_placeholder");
   assert.deepEqual(providers.form.secrets, ["password"]);
   const id = providers.add();
   assert.equal(providers.providers.get(id).name, "");

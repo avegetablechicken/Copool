@@ -41,8 +41,9 @@
 "settings.sub2api.default_provider" = "Fournisseur par défaut actuel";
 "settings.sub2api.provider_id" = "Nom";
 "settings.sub2api.provider_id_placeholder" = "Même nom de Provider que dans la config Codex";
-"settings.sub2api.admin_base_url" = "Site";
-"settings.sub2api.admin_base_url_placeholder" = "https://sub2api.example";
+"settings.sub2api.admin_base_url" = "Site d’administration";
+"settings.sub2api.admin_base_url_placeholder" = "Laisser vide pour le déduire de l’adresse de l’API";
+"settings.sub2api.codex_admin_base_url_placeholder" = "Laisser vide pour le déduire de l’URL du fournisseur Codex";
 "settings.sub2api.username" = "Admin";
 "settings.sub2api.username_placeholder" = "Compte administrateur Sub2api";
 "settings.sub2api.password" = "Mot de passe";
@@ -480,7 +481,7 @@
 
 "settings.sub2api.admin_base_url_help" = "Facultatif pour la connexion Sub2api et les comptes et quotas. Vide : déduit de Codex. Les requêtes au modèle utilisent toujours l’URL Codex. Exemple : https://sub2api.example.";
 
-"settings.sub2api.password_keep" = "Laisser vide pour conserver le mot de passe enregistré";
+"settings.sub2api.secret_keep" = "Laisser vide pour ne pas le modifier";
 
 /* Claude pool */
 "pool.codex" = "Codex";
@@ -609,12 +610,13 @@
 "accounts.refresh.interval_format" = "Actualiser toutes les %@";
 
 "settings.cliproxyapi.name" = "Nom";
-"settings.cliproxyapi.management_base_url" = "Site d’administration";
 "settings.cliproxyapi.management_key" = "Clé d’administration";
-"settings.cliproxyapi.management_key_keep" = "Laisser vide pour conserver la clé enregistrée";
 "settings.cliproxyapi.codex_hint" = "Codex bascule vers le fournisseur de modèles de ce nom dans config.toml.";
 "settings.cliproxyapi.base_url" = "Adresse de l’API";
-"settings.cliproxyapi.api_key_variable" = "Variable de la clé API";
+"settings.cliproxyapi.base_url_placeholder" = "https://api.example";
+"settings.cliproxyapi.api_key_variable" = "Clé API";
+"settings.cliproxyapi.api_key_variable_placeholder" = "CLIPROXYAPI_API_KEY";
+"error.cliproxyapi.api_key_variable_invalid" = "Saisissez le nom de la variable qui contient la clé API, par exemple CLIPROXYAPI_API_KEY, pas la clé elle-même";
 "settings.notice.cliproxyapi_saved" = "Réglages du fournisseur CLIProxyAPI enregistrés";
 "accounts.notice.cliproxyapi_imported_format" = "%@ comptes CLIProxyAPI synchronisés";
 "accounts.notice.cliproxyapi_none_format" = "CLIProxyAPI n’a aucun identifiant %@ activé";
@@ -622,6 +624,6 @@
 "error.cliproxyapi.management_unavailable" = "L’API d’administration de CLIProxyAPI est indisponible : définissez remote-management.secret-key (et allow-remote pour une autre machine) et ne l’exécutez pas en mode Home.";
 "error.cliproxyapi.management_key_refused" = "CLIProxyAPI a refusé la clé d’administration.";
 "error.cliproxyapi.duplicate_provider" = "Un fournisseur CLIProxyAPI avec ce site de gestion et cette clé existe déjà.";
-"error.cliproxyapi.configuration_incomplete" = "Indiquez le nom, le site de gestion et la clé de gestion du fournisseur CLIProxyAPI avant d’enregistrer.";
+"error.cliproxyapi.configuration_incomplete" = "Indiquez le nom, l’adresse de l’API et la clé de gestion du fournisseur CLIProxyAPI avant d’enregistrer.";
 "error.cliproxyapi.invalid_base_url" = "Le site de gestion ou l’adresse de l’API CLIProxyAPI n’est pas valide.";
 "error.cliproxyapi.duplicate_name" = "Un autre fournisseur CLIProxyAPI porte déjà ce nom.";

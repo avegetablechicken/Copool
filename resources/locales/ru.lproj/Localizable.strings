@@ -41,8 +41,9 @@
 "settings.sub2api.default_provider" = "Текущий провайдер по умолчанию";
 "settings.sub2api.provider_id" = "Название";
 "settings.sub2api.provider_id_placeholder" = "Должно совпадать с именем Provider в конфигурации Codex";
-"settings.sub2api.admin_base_url" = "Сайт";
-"settings.sub2api.admin_base_url_placeholder" = "https://sub2api.example";
+"settings.sub2api.admin_base_url" = "Сайт управления";
+"settings.sub2api.admin_base_url_placeholder" = "Оставьте пустым, чтобы взять из адреса API";
+"settings.sub2api.codex_admin_base_url_placeholder" = "Оставьте пустым, чтобы взять из URL провайдера Codex";
 "settings.sub2api.username" = "Администратор";
 "settings.sub2api.username_placeholder" = "Учётная запись администратора Sub2api";
 "settings.sub2api.password" = "Пароль";
@@ -480,7 +481,7 @@
 
 "settings.sub2api.admin_base_url_help" = "Необязательно: для входа в Sub2api, запросов аккаунтов и квот. Если пусто, адрес определяется из Codex. Запросы к модели по-прежнему используют URL Codex. Пример: https://sub2api.example.";
 
-"settings.sub2api.password_keep" = "Оставьте пустым, чтобы сохранить текущий пароль";
+"settings.sub2api.secret_keep" = "Оставьте пустым, чтобы не менять";
 
 /* Claude pool */
 "pool.codex" = "Codex";
@@ -609,12 +610,13 @@
 "accounts.refresh.interval_format" = "Обновление каждые %@";
 
 "settings.cliproxyapi.name" = "Название";
-"settings.cliproxyapi.management_base_url" = "Адрес управления";
 "settings.cliproxyapi.management_key" = "Ключ управления";
-"settings.cliproxyapi.management_key_keep" = "Оставьте пустым, чтобы сохранить сохранённый ключ";
 "settings.cliproxyapi.codex_hint" = "Codex переключается на поставщика моделей с этим именем в config.toml.";
 "settings.cliproxyapi.base_url" = "Адрес API";
-"settings.cliproxyapi.api_key_variable" = "Переменная API-ключа";
+"settings.cliproxyapi.base_url_placeholder" = "https://api.example";
+"settings.cliproxyapi.api_key_variable" = "API-ключ";
+"settings.cliproxyapi.api_key_variable_placeholder" = "CLIPROXYAPI_API_KEY";
+"error.cliproxyapi.api_key_variable_invalid" = "Укажите имя переменной с API-ключом, например CLIPROXYAPI_API_KEY, а не сам ключ";
 "settings.notice.cliproxyapi_saved" = "Настройки поставщика CLIProxyAPI сохранены";
 "accounts.notice.cliproxyapi_imported_format" = "Синхронизировано аккаунтов CLIProxyAPI: %@";
 "accounts.notice.cliproxyapi_none_format" = "В CLIProxyAPI нет включённых учётных данных %@";
@@ -622,6 +624,6 @@
 "error.cliproxyapi.management_unavailable" = "API управления CLIProxyAPI недоступен: задайте remote-management.secret-key (и allow-remote для другого компьютера) и не запускайте его в режиме Home.";
 "error.cliproxyapi.management_key_refused" = "CLIProxyAPI отклонил ключ управления.";
 "error.cliproxyapi.duplicate_provider" = "Поставщик CLIProxyAPI с таким сайтом управления и ключом уже существует.";
-"error.cliproxyapi.configuration_incomplete" = "Перед сохранением укажите имя, сайт управления и ключ управления провайдера CLIProxyAPI.";
+"error.cliproxyapi.configuration_incomplete" = "Перед сохранением укажите имя, адрес API и ключ управления провайдера CLIProxyAPI.";
 "error.cliproxyapi.invalid_base_url" = "Сайт управления или адрес API CLIProxyAPI недействителен.";
 "error.cliproxyapi.duplicate_name" = "Другой провайдер CLIProxyAPI уже носит это имя.";

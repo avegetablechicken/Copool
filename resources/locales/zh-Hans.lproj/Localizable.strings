@@ -41,8 +41,9 @@
 "settings.sub2api.default_provider" = "当前默认 Provider";
 "settings.sub2api.provider_id" = "名称";
 "settings.sub2api.provider_id_placeholder" = "需与 Codex 配置中的 Provider 名称一致";
-"settings.sub2api.admin_base_url" = "站点";
-"settings.sub2api.admin_base_url_placeholder" = "https://sub2api.example";
+"settings.sub2api.admin_base_url" = "管理站点";
+"settings.sub2api.admin_base_url_placeholder" = "留空则从 API 地址推导";
+"settings.sub2api.codex_admin_base_url_placeholder" = "留空则从 Codex Provider 地址推导";
 "settings.sub2api.username" = "管理员";
 "settings.sub2api.username_placeholder" = "Sub2api 管理员账号";
 "settings.sub2api.password" = "密码";
@@ -508,7 +509,7 @@
 
 "settings.sub2api.admin_base_url_help" = "可选，用于 Sub2api 登录、账号和额度查询；留空则从 Codex Provider 地址推导。模型请求仍使用 Codex 中的地址。请填写基础地址，例如 https://sub2api.example。";
 
-"settings.sub2api.password_keep" = "留空保留原密码";
+"settings.sub2api.secret_keep" = "留空则保持不变";
 
 /* Claude pool */
 "pool.codex" = "Codex";
@@ -639,12 +640,13 @@
 "accounts.refresh.interval_format" = "每%@刷新";
 
 "settings.cliproxyapi.name" = "名称";
-"settings.cliproxyapi.management_base_url" = "管理地址";
 "settings.cliproxyapi.management_key" = "管理密钥";
-"settings.cliproxyapi.management_key_keep" = "留空以保留已保存的密钥";
 "settings.cliproxyapi.codex_hint" = "Codex 会切换到 config.toml 中同名的模型提供方。";
 "settings.cliproxyapi.base_url" = "API 地址";
-"settings.cliproxyapi.api_key_variable" = "API key 变量";
+"settings.cliproxyapi.base_url_placeholder" = "https://api.example";
+"settings.cliproxyapi.api_key_variable" = "API Key";
+"settings.cliproxyapi.api_key_variable_placeholder" = "CLIPROXYAPI_API_KEY";
+"error.cliproxyapi.api_key_variable_invalid" = "请填写存放 API Key 的变量名，例如 CLIPROXYAPI_API_KEY，而不是 Key 本身";
 "settings.notice.cliproxyapi_saved" = "CLIProxyAPI 提供方设置已保存";
 "accounts.notice.cliproxyapi_imported_format" = "已同步 %@ 个 CLIProxyAPI 账号";
 "accounts.notice.cliproxyapi_none_format" = "CLIProxyAPI 中没有已启用的 %@ 凭据";
@@ -652,6 +654,6 @@
 "error.cliproxyapi.management_unavailable" = "CLIProxyAPI 的管理 API 不可用：请设置 remote-management.secret-key（从其他机器访问还需开启 allow-remote），且不要以 Home 模式运行。";
 "error.cliproxyapi.management_key_refused" = "CLIProxyAPI 拒绝了该管理密钥。";
 "error.cliproxyapi.duplicate_provider" = "已存在管理站点和密钥都相同的 CLIProxyAPI 提供方。";
-"error.cliproxyapi.configuration_incomplete" = "请先填写 CLIProxyAPI 提供方的名称、管理站点和管理密钥。";
+"error.cliproxyapi.configuration_incomplete" = "请先填写 CLIProxyAPI 提供方的名称、API 地址和管理密钥。";
 "error.cliproxyapi.invalid_base_url" = "CLIProxyAPI 的管理站点或 API 地址无效。";
 "error.cliproxyapi.duplicate_name" = "已有同名的 CLIProxyAPI 提供方。";

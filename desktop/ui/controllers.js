@@ -59,18 +59,36 @@
       this.pending = null;
     }
   }
-  /// The Sub2api provider forms of each pool: what they show. Everything
-  /// else about them is the same: cards name a provider by its id.
+  /// A field of a provider's form, as every provider's form (Sub2api's and
+  /// CLIProxyAPI's) describes it and `providerField` (features.js) paints
+  /// it: `key` the provider's value it edits, `label` its locale key, `type`
+  /// its input's, `keep` the placeholder of a saved secret, `placeholder` the
+  /// locale key of its own (null: none), whether it must be filled in, and
+  /// the group it is shown in (`"credentials"`; null: the form's body).
+  function formField({ key, label, type = "text", keep = null, placeholder = null, required = false, group = null }) {
+    return { key, label, type, keep, placeholder, required, group };
+  }
+  /// The placeholder of a saved secret, which a blank field keeps.
+  const SECRET_KEEP = "settings.sub2api.secret_keep";
+  /// What every Sub2api form ends with, as `[key, label, type, group]`: the
+  /// site of its admin API, which left blank is the one its API address
+  /// gives, and the administrator signing in there.
+  const SUB2API_SIGN_IN = [
+    ["adminBaseURL", "admin_base_url"],
+    ["username", "username", "text", "credentials"],
+    ["password", "password", "password", "credentials"],
+  ];
+  /// The Sub2api provider forms of each pool: their own fields, before the
+  /// sign-in, those that must be filled in, and the placeholder of their
+  /// admin site when it is not given by an API address of the form's own.
+  /// Everything else about them is the same: cards name a provider by its
+  /// id.
   const PROVIDER_FORMS = {
     codex: {
       // The name is the Codex configuration's provider ID, whose gateway
-      // the provider serves.
-      fields: [
-        ["name", "provider_id"],
-        ["adminBaseURL", "admin_base_url"],
-        ["username", "username"],
-        ["password", "password", "password"],
-      ],
+      // the provider serves and whose URL its admin site is derived from.
+      fields: [["name", "provider_id"]],
+      sitePlaceholder: "codex_admin_base_url_placeholder",
       secrets: ["password"],
       blank: () => ({
         name: "",
@@ -92,11 +110,7 @@
         ],
         settings: [["settings", "claude_settings"]],
       },
-      fields: [
-        ["adminBaseURL", "admin_base_url"],
-        ["username", "username"],
-        ["password", "password", "password"],
-      ],
+      fields: [],
       secrets: ["password", "apiKey"],
       blank: () => ({
         mode: "address",
@@ -119,9 +133,6 @@
         ["name", "antigravity_name"],
         ["baseURL", "antigravity_base_url"],
         ["apiKeyVariable", "antigravity_api_key_variable"],
-        ["adminBaseURL", "admin_base_url"],
-        ["username", "username"],
-        ["password", "password", "password"],
       ],
       secrets: ["password"],
       blank: () => ({
@@ -135,14 +146,13 @@
       }),
     },
     grok: {
-      // The variable authenticating Grok Build's Sub2API requests.
+      // The variable authenticating Grok Build's Sub2API requests, which
+      // has no default.
+      required: ["apiKeyVariable"],
       fields: [
         ["name", "grok_name"],
         ["baseURL", "grok_base_url"],
         ["apiKeyVariable", "grok_api_key_variable"],
-        ["adminBaseURL", "admin_base_url"],
-        ["username", "username"],
-        ["password", "password", "password"],
       ],
       secrets: ["password"],
       blank: () => ({
@@ -244,20 +254,25 @@
       this.providers.set(id, { id, ...this.form.blank() });
       return id;
     }
-    /// The fields of a Sub2api provider's form, as `[key, label, type,
-    /// keep]`: its pool's (a Claude provider's as its `mode` configures it),
-    /// and its administrator's sign-in. `keep` is the placeholder of a saved
-    /// secret.
+    /// The fields of a Sub2api provider's form (`formField`): its pool's (a
+    /// Claude provider's as its `mode` configures it), and its
+    /// administrator's sign-in (`SUB2API_SIGN_IN`).
     fields(provider, mode) {
       const own = this.form.sourceFields
         ? [...this.form.sourceFields[mode], ...this.form.fields]
         : this.form.fields;
-      return own.map(([key, label, type]) => [
-        key,
-        `settings.sub2api.${label}`,
-        type,
-        "settings.sub2api.password_keep",
-      ]);
+      const site = this.form.sitePlaceholder;
+      return [...own, ...SUB2API_SIGN_IN].map(([key, label, type, group]) =>
+        formField({
+          key,
+          label: `settings.sub2api.${label}`,
+          type,
+          keep: SECRET_KEEP,
+          placeholder: `settings.sub2api.${(key === "adminBaseURL" && site) || `${label}_placeholder`}`,
+          required: this.form.required?.includes(key),
+          group,
+        }),
+      );
     }
     /// The notice of a saved or removed provider.
     savedNotice() {
@@ -313,11 +328,11 @@
     }
   }
   /// The CLIProxyAPI providers, which every pool shares: those saved and
-  /// the forms editing them, each with what every pool shares of it: its
-  /// management site and key, and the address of its API and the variable
-  /// holding its API key, which every pool's switch takes and may be left
-  /// blank (cliproxyapi/shared.rs). Codex's switch is the provider of its
-  /// name in `config.toml`.
+  /// the forms editing them, each with what every pool shares of it: the
+  /// address of its API, which every pool's switch takes, its management
+  /// site (blank: the API address's server) and key, and the variable
+  /// holding its API key (blank: its default; cliproxyapi/shared.rs).
+  /// Codex's switch is the provider of its name in `config.toml`.
   class CliProxyApiProviders {
     constructor(invoke, onUpdate = () => {}) {
       this.invoke = invoke;
@@ -327,23 +342,36 @@
       this.notice = null;
       this.saving = false;
     }
-    /// The fields of a form, as `[key, label, type]`.
+    /// The fields of a form (`formField`), in a Sub2api form's order: its
+    /// API address and the variable holding its key, which as a Sub2api
+    /// form's shows its default as its placeholder, then its management
+    /// site, a Sub2api form's admin site, which left blank is the one its
+    /// API address gives, and its key, kept as a Sub2api password is.
     fields() {
       return [
-        ["name", "settings.cliproxyapi.name"],
-        ["adminBaseURL", "settings.cliproxyapi.management_base_url"],
-        ["password", "settings.cliproxyapi.management_key", "password"],
-        ["baseURL", "settings.cliproxyapi.base_url"],
-        ["apiKeyVariable", "settings.cliproxyapi.api_key_variable"],
+        formField({ key: "name", label: "settings.cliproxyapi.name" }),
+        formField({
+          key: "baseURL",
+          label: "settings.cliproxyapi.base_url",
+          placeholder: "settings.cliproxyapi.base_url_placeholder",
+        }),
+        formField({
+          key: "apiKeyVariable",
+          label: "settings.cliproxyapi.api_key_variable",
+          placeholder: "settings.cliproxyapi.api_key_variable_placeholder",
+        }),
+        formField({
+          key: "adminBaseURL",
+          label: "settings.sub2api.admin_base_url",
+          placeholder: "settings.sub2api.admin_base_url_placeholder",
+        }),
+        formField({
+          key: "password",
+          label: "settings.cliproxyapi.management_key",
+          type: "password",
+          keep: SECRET_KEEP,
+        }),
       ];
-    }
-    /// A field's placeholder: the API address left blank is the root of
-    /// the management site typed, as the core takes it; no other field has
-    /// one.
-    placeholder(key, provider) {
-      if (key !== "baseURL") return "";
-      const site = String(provider?.adminBaseURL || "").trim().replace(/\/+$/, "");
-      return site.replace(/\/v[08]\/management$/, "").replace(/\/+$/, "");
     }
     blank(id) {
       return {

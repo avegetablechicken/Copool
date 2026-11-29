@@ -70,6 +70,21 @@ pub(crate) fn is_variable(name: &str) -> bool {
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
+/// The variable a provider's form names for its API key, as every pool
+/// saves it: trimmed, its pool's `default` when left blank (a pool without
+/// one needs it named), and refused with `invalid` unless it is a
+/// variable's name: a key typed there would be kept in plain text.
+pub(crate) fn key_variable_field(
+    input: &str,
+    default: Option<&str>,
+    invalid: &str,
+) -> Result<String, String> {
+    match (input.trim(), default) {
+        ("", Some(default)) => Ok(default.to_owned()),
+        (name, _) if is_variable(name) => Ok(name.to_owned()),
+        _ => Err(invalid.to_owned()),
+    }
+}
 #[cfg(unix)]
 fn shell_flags(shell: Shell) -> (&'static str, std::time::Duration) {
     match shell {
