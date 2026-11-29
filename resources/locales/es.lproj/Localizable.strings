@@ -95,6 +95,7 @@
 "settings.notice.remote_servers_saved" = "Configuración de servidores remotos guardada";
 "settings.notice.sub2api_saved" = "Configuración del proveedor Sub2api guardada";
 "error.sub2api.configuration_incomplete" = "Complete la configuración habilitada del proveedor Sub2api.";
+"error.sub2api.switch_incomplete" = "La configuración de este proveedor está incompleta y no se puede cambiar a él; complétala en Ajustes y vuelve a cambiar";
 "error.sub2api.duplicate_provider" = "Cada nombre de Provider Sub2api solo se puede configurar una vez.";
 "error.sub2api.invalid_base_url" = "La URL de API administrativa de Sub2api no es válida y no pudo derivarse de la URL del proveedor.";
 "error.sub2api.request_failed_format" = "Error en la solicitud de Sub2api: %@";

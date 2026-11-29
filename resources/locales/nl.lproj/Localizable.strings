@@ -95,6 +95,7 @@
 "settings.notice.remote_servers_saved" = "Configuratie van remote servers opgeslagen";
 "settings.notice.sub2api_saved" = "Sub2api-providerinstellingen opgeslagen";
 "error.sub2api.configuration_incomplete" = "Vul de ingeschakelde Sub2api-providerinstellingen volledig in.";
+"error.sub2api.switch_incomplete" = "De instellingen van deze provider zijn onvolledig, dus overschakelen lukt niet; vul ze aan in Instellingen en schakel opnieuw over";
 "error.sub2api.duplicate_provider" = "Elke Sub2api-Providernaam kan maar één keer worden geconfigureerd.";
 "error.sub2api.invalid_base_url" = "De Sub2api-beheer-API-URL is ongeldig en kon niet uit de provider-URL worden afgeleid.";
 "error.sub2api.request_failed_format" = "Sub2api-aanvraag mislukt: %@";

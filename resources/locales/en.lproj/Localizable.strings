@@ -95,6 +95,7 @@
 "settings.notice.remote_servers_saved" = "Remote server config saved";
 "settings.notice.sub2api_saved" = "Sub2api provider settings saved";
 "error.sub2api.configuration_incomplete" = "Complete the enabled Sub2api provider settings before saving.";
+"error.sub2api.switch_incomplete" = "This provider's settings are incomplete, so it cannot be switched to; complete them in Settings and switch again";
 "error.sub2api.duplicate_provider" = "Each Sub2api provider name can only be configured once.";
 "error.sub2api.invalid_base_url" = "The Sub2api admin API URL is invalid and could not be derived from the provider base URL.";
 "error.sub2api.request_failed_format" = "Sub2api request failed: %@";

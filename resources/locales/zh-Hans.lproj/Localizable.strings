@@ -95,6 +95,7 @@
 "settings.notice.remote_servers_saved" = "远程服务器配置已保存";
 "settings.notice.sub2api_saved" = "Sub2api Provider 设置已保存";
 "error.sub2api.configuration_incomplete" = "请先完整填写已启用的 Sub2api Provider 设置。";
+"error.sub2api.switch_incomplete" = "此提供方的设置不完整，无法切换；请在设置中补全后再切换";
 "error.sub2api.duplicate_provider" = "每个 Sub2api Provider 名称只能配置一次。";
 "error.sub2api.invalid_base_url" = "Sub2api 管理员 API 地址无效，且无法从 Provider 地址推导。";
 "error.sub2api.request_failed_format" = "Sub2api 请求失败：%@";

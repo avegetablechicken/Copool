@@ -311,7 +311,10 @@ impl Application {
         id: &str,
         access: KeychainAccess,
     ) -> Result<SwitchExecution> {
-        self.ops(pool).switch(id, access).await
+        self.ops(pool)
+            .switch(id, access)
+            .await
+            .map_err(switch_error)
     }
     /// As Swift's AccountsPageModel.smartSwitch: the account with the most
     /// remaining quota, and no switch when that is already the current one.
@@ -821,5 +824,30 @@ impl Application {
     /// first round.
     pub fn next_full_refresh_at(&self, pool: Pool) -> Option<i64> {
         self.schedule(pool).map(|s| s.next_refresh_at(false, 0))
+    }
+}
+
+/// A provider's settings a switch finds incomplete: worded for the switch,
+/// not for the form's save that says the same of a form.
+const SWITCH_INCOMPLETE: &str = "error.sub2api.switch_incomplete";
+fn switch_error(error: String) -> String {
+    match error.as_str() {
+        "error.sub2api.configuration_incomplete" => SWITCH_INCOMPLETE.into(),
+        _ => error,
+    }
+}
+
+#[cfg(test)]
+mod switch_error_tests {
+    #[test]
+    fn a_switch_says_its_provider_is_incomplete_in_its_own_words() {
+        assert_eq!(
+            super::switch_error("error.sub2api.configuration_incomplete".into()),
+            super::SWITCH_INCOMPLETE
+        );
+        assert_eq!(
+            super::switch_error("Account not found".into()),
+            "Account not found"
+        );
     }
 }

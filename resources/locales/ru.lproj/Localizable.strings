@@ -95,6 +95,7 @@
 "settings.notice.remote_servers_saved" = "Конфигурация удаленных серверов сохранена";
 "settings.notice.sub2api_saved" = "Настройки провайдера Sub2api сохранены";
 "error.sub2api.configuration_incomplete" = "Заполните все включенные настройки провайдера Sub2api.";
+"error.sub2api.switch_incomplete" = "Настройки этого провайдера неполные, переключиться на него нельзя; заполните их в настройках и переключитесь снова";
 "error.sub2api.duplicate_provider" = "Каждое имя Provider Sub2api можно настроить только один раз.";
 "error.sub2api.invalid_base_url" = "URL API администратора Sub2api недействителен и не может быть выведен из URL провайдера.";
 "error.sub2api.request_failed_format" = "Ошибка запроса Sub2api: %@";

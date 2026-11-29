@@ -95,6 +95,7 @@
 "settings.notice.remote_servers_saved" = "Remote-Server-Konfiguration gespeichert";
 "settings.notice.sub2api_saved" = "Sub2api-Anbietereinstellungen gespeichert";
 "error.sub2api.configuration_incomplete" = "Vervollständigen Sie die aktivierten Sub2api-Anbietereinstellungen.";
+"error.sub2api.switch_incomplete" = "Die Einstellungen dieses Anbieters sind unvollständig, daher kann nicht gewechselt werden; vervollständige sie in den Einstellungen und wechsle erneut";
 "error.sub2api.duplicate_provider" = "Jeder Sub2api-Providername kann nur einmal konfiguriert werden.";
 "error.sub2api.invalid_base_url" = "Die Sub2api-Admin-API-URL ist ungültig und konnte nicht aus der Anbieter-URL abgeleitet werden.";
 "error.sub2api.request_failed_format" = "Sub2api-Anfrage fehlgeschlagen: %@";

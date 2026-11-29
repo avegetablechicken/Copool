@@ -95,6 +95,7 @@
 "settings.notice.remote_servers_saved" = "遠端伺服器設定已儲存";
 "settings.notice.sub2api_saved" = "Sub2api Provider 設定已儲存";
 "error.sub2api.configuration_incomplete" = "請先完整填寫已啟用的 Sub2api Provider 設定。";
+"error.sub2api.switch_incomplete" = "此提供方的設定不完整，無法切換；請在設定中補全後再切換";
 "error.sub2api.duplicate_provider" = "每個 Sub2api Provider 名稱只能設定一次。";
 "error.sub2api.invalid_base_url" = "Sub2api 管理員 API 位址無效，且無法從 Provider 位址推導。";
 "error.sub2api.request_failed_format" = "Sub2api 請求失敗：%@";

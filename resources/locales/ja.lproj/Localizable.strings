@@ -95,6 +95,7 @@
 "settings.notice.remote_servers_saved" = "リモートサーバー設定を保存しました";
 "settings.notice.sub2api_saved" = "Sub2api プロバイダー設定を保存しました";
 "error.sub2api.configuration_incomplete" = "有効な Sub2api プロバイダー設定をすべて入力してください。";
+"error.sub2api.switch_incomplete" = "このプロバイダの設定が不完全なため切り替えられません。設定で補完してから再度切り替えてください";
 "error.sub2api.duplicate_provider" = "各 Sub2api Provider 名は一度だけ設定できます。";
 "error.sub2api.invalid_base_url" = "Sub2api 管理 API URL が無効で、プロバイダー URL からも特定できません。";
 "error.sub2api.request_failed_format" = "Sub2api リクエストに失敗しました: %@";
