@@ -357,6 +357,25 @@ impl Application {
             ..Default::default()
         })
     }
+    /// Puts agy back on its login, as an account's switch does, if it is on
+    /// the provider of this id: as the provider goes, no switch would take
+    /// agy off it any more. The login in the Keychain is as it was.
+    pub(super) async fn antigravity_leave_provider(&self, id: &str) -> Result<()> {
+        let _op = self.antigravity.logins.operations.lock().await;
+        let _lock = self.antigravity.logins.store.lock().await;
+        let mut store = self.antigravity_load()?;
+        if self.antigravity_provider(&store) != Some(id) {
+            return Ok(());
+        }
+        let path = self.antigravity_settings_path();
+        let left = leave_api_key(&path, &mut store)?;
+        if let Err(error) = self.antigravity_save(&store) {
+            restore_settings(&path, left);
+            return Err(error);
+        }
+        self.publish();
+        Ok(())
+    }
     /// `"modelProvider": "gemini"` in agy's settings, for the provider.
     async fn antigravity_apply_gemini(&self, path: &Path, provider: &Provider) -> Result<()> {
         let _lock = self.antigravity.logins.store.lock().await;

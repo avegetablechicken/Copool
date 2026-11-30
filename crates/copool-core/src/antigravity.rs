@@ -260,6 +260,9 @@ impl PoolOps for AntigravityLogins<'_> {
     fn provider_in_use(&self) -> Option<String> {
         self.0.antigravity_provider_in_use()
     }
+    fn leave_provider<'a>(&'a self, id: &'a str) -> Response<'a, ()> {
+        Box::pin(self.0.antigravity_leave_provider(id))
+    }
     fn import_current(&self) -> Response<'_, usize> {
         Box::pin(self.0.antigravity_import_current())
     }

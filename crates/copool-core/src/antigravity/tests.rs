@@ -2412,3 +2412,81 @@ async fn switching_hands_the_login_and_identity_to_the_switch_effects() {
         "Missing Antigravity account identity"
     );
 }
+
+/// A provider agy is on that goes, its last card deleted or itself
+/// removed, puts agy back on its login as an account's switch does: its
+/// settings and Gemini's `.env` as they were.
+#[tokio::test]
+async fn a_provider_in_use_that_goes_puts_agy_back_on_its_login() {
+    let h = harness(true).await;
+    let settings = h._dir.path().join("agy/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let original = "{\n  \"modelProvider\": \"google\"\n}\n";
+    fs::write(&settings, original).unwrap();
+    h.app.set_antigravity_settings(settings.clone());
+    let env = h._dir.path().join(".env");
+    let env_original = "# mine\n";
+    fs::write(&env, env_original).unwrap();
+    h.app.set_antigravity_shell_rc(h._dir.path().join("zshrc"));
+    let base = sub2api_server(Arc::default(), Arc::new(Mutex::new(Some("0.2.24")))).await;
+    let gateway = format!("{base}/antigravity");
+    h.app
+        .set_antigravity_environment(Arc::new(move |names: &[&str], _now: bool| {
+            names
+                .iter()
+                .map(|name| match *name {
+                    sub2api::API_KEY => Some("relay-key".to_owned()),
+                    sub2api::BASE_URL => Some(gateway.clone()),
+                    _ => None,
+                })
+                .collect()
+        }));
+    let saved = h
+        .app
+        .save_provider(
+            Pool::Antigravity,
+            json!({"name": "Relay", "baseURL": base, "username": "admin@example.com", "password": "secret"}),
+        )
+        .await
+        .unwrap();
+    let id = saved["id"].as_str().unwrap().to_owned();
+    let on_provider = || async {
+        h.app
+            .refresh_provider(Pool::Antigravity, &id, true)
+            .await
+            .unwrap();
+        let card = cards(&h.app)
+            .await
+            .into_iter()
+            .find(|c| crate::provider_accounts::is_card(Pool::Antigravity, &c.id))
+            .unwrap();
+        h.app
+            .switch_account(Pool::Antigravity, &card.id)
+            .await
+            .unwrap();
+        assert_ne!(fs::read_to_string(&settings).unwrap(), original);
+        assert_eq!(
+            h.app.ops(Pool::Antigravity).provider_in_use(),
+            Some(id.clone())
+        );
+        card.id
+    };
+    let left = || {
+        assert_eq!(fs::read_to_string(&settings).unwrap(), original);
+        assert_eq!(fs::read_to_string(&env).unwrap(), env_original);
+        assert_eq!(h.app.ops(Pool::Antigravity).provider_in_use(), None);
+        let store = h.app.antigravity_load().unwrap();
+        assert!(store.settings_record.is_none() && store.settings_provider.is_none());
+    };
+    // Its last card goes.
+    let card = on_provider().await;
+    h.app
+        .delete_account(Pool::Antigravity, &card)
+        .await
+        .unwrap();
+    left();
+    // So does the provider itself.
+    on_provider().await;
+    h.app.remove_provider(Pool::Antigravity, &id).await.unwrap();
+    left();
+}
