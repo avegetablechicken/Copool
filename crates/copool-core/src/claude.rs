@@ -793,6 +793,9 @@ impl PoolOps for ClaudeLogins<'_> {
     fn provider_in_use(&self) -> Option<String> {
         self.0.claude_provider_in_use()
     }
+    fn leave_provider<'a>(&'a self, id: &'a str) -> Response<'a, ()> {
+        Box::pin(self.0.claude_leave_provider(id))
+    }
     fn refresh_pauses(&self) -> std::collections::BTreeMap<String, i64> {
         self.0.claude_pauses()
     }

@@ -7,8 +7,8 @@
 //! pools do alike with their providers is in `provider_registry.rs`; here is where
 //! the Claude pool keeps them and how it uses one.
 use super::{
-    login_overrides, official_base, parse_settings, provider_config, put_settings, read_settings,
-    render_settings, settings_source, without_login_replacement, Official, Result,
+    claude_provider, login_overrides, official_base, parse_settings, provider_config, put_settings,
+    read_settings, render_settings, settings_source, without_login_replacement, Official, Result,
 };
 use crate::{
     application::{Application, SwitchExecution},
@@ -319,6 +319,42 @@ impl Application {
                 .collect(),
             ..Default::default()
         })
+    }
+    /// Puts Claude Code back on the official main settings, as an
+    /// account's switch does, if it is on the provider of this id: as the
+    /// provider goes, no switch would take it off any more. What changed in
+    /// them since stays; the login is as it was.
+    pub(super) async fn claude_leave_provider(&self, id: &str) -> Result<()> {
+        let _op = self.claude.logins.operations.lock().await;
+        let location = self.claude_location();
+        let _lock = self.claude.logins.store.lock().await;
+        let mut store = self.claude_load()?;
+        if claude_provider(&store, &location) != Some(id) {
+            return Ok(());
+        }
+        let settings = read_settings(&location)?;
+        let current = parse_settings(settings.as_deref())?;
+        let recorded = self.claude_official_settings()?;
+        let official = match &recorded {
+            Some(official) => official_base(official, &current, settings.as_deref())?,
+            None => {
+                let stripped = without_login_replacement(current);
+                Some(render_settings(&stripped, settings.as_deref())?)
+            }
+        };
+        put_settings(&location, official.as_deref())?;
+        store.settings_provider = None;
+        if let Err(error) = self.claude_save(&store) {
+            let _ = put_settings(&location, settings.as_deref());
+            return Err(error);
+        }
+        // Once restored, the record would only go stale; leaving the
+        // official settings again records them anew.
+        if recorded.is_some() {
+            let _ = std::fs::remove_file(self.claude_official_path());
+        }
+        self.publish();
+        Ok(())
     }
 }
 
@@ -1338,6 +1374,61 @@ mod tests {
         assert_eq!(main_settings(&location)["env"][AUTH_TOKEN], "sk-picked");
     }
 
+    /// A provider Claude Code is on that goes, its last card deleted or
+    /// itself removed, puts it back on the official settings, as an
+    /// account's switch does, with what changed in them since; the login is
+    /// as it was. A card deleted beside another keeps it on the provider.
+    #[tokio::test]
+    async fn a_provider_in_use_that_goes_puts_claude_code_back_on_the_official_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, location, _, _, card, alice) = pool(dir.path()).await;
+        let official = json!({"model": "opus", "env": {"DISABLE_TELEMETRY": "1"}});
+        write_main(&location, &official);
+        let id = listed(&app)[0].id.clone();
+        let provider_cards = |accounts: Vec<AccountSummary>| -> Vec<String> {
+            accounts
+                .into_iter()
+                .filter(|a| crate::provider_accounts::is_card(Pool::Claude, &a.id))
+                .map(|a| a.id)
+                .collect()
+        };
+        let left = |app: &Application| {
+            assert_eq!(app.ops(Pool::Claude).provider_in_use(), None);
+            assert!(!app.claude_official_path().exists());
+        };
+
+        // Its cards go one by one: only the last takes Claude Code off it.
+        app.switch_account(Pool::Claude, &card).await.unwrap();
+        let cards = provider_cards(app.accounts(Pool::Claude).await.unwrap());
+        let (last, others) = cards.split_last().unwrap();
+        for other in others {
+            app.delete_account(Pool::Claude, other).await.unwrap();
+            assert_eq!(app.ops(Pool::Claude).provider_in_use(), Some(id.clone()));
+        }
+        // What changed in the settings meanwhile stays.
+        let mut edited = main_settings(&location);
+        edited["statusLine"] = json!({"type": "command"});
+        write_main(&location, &edited);
+        app.delete_account(Pool::Claude, last).await.unwrap();
+        let mut expected = official.clone();
+        expected["statusLine"] = json!({"type": "command"});
+        assert_eq!(main_settings(&location), expected);
+        left(&app);
+        assert_eq!(
+            current(&app.accounts(Pool::Claude).await.unwrap()),
+            [alice.clone()]
+        );
+
+        // The provider itself goes.
+        write_main(&location, &official);
+        sync_all(&app).await;
+        app.switch_account(Pool::Claude, &card).await.unwrap();
+        assert_ne!(main_settings(&location), official);
+        app.remove_provider(Pool::Claude, &id).await.unwrap();
+        assert_eq!(main_settings(&location), official);
+        left(&app);
+        assert_eq!(current(&app.accounts(Pool::Claude).await.unwrap()), [alice]);
+    }
     #[tokio::test]
     async fn a_missing_official_settings_file_is_restored_as_missing() {
         let dir = tempfile::tempdir().unwrap();
