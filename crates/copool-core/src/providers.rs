@@ -118,9 +118,16 @@ impl Application {
     /// from every pool.
     pub async fn remove_provider(&self, pool: Pool, id: &str) -> Result<()> {
         let shared = self.cliproxyapi_providers()?.iter().any(|s| s.id == id);
-        // Off it first, while it is there to tell whether a tool uses it.
-        for other in Pool::ALL.into_iter().filter(|p| *p == pool || shared) {
-            self.ops(other).leave_provider(id).await?;
+        // Off it first, while it is there to tell whether a tool uses it:
+        // the pool asked must leave it; another that cannot is no reason to
+        // keep it.
+        self.ops(pool).leave_provider(id).await?;
+        if shared {
+            for other in Pool::ALL.into_iter().filter(|p| *p != pool) {
+                if let Err(error) = self.ops(other).leave_provider(id).await {
+                    log::warn!("{other:?} stays on a removed CLIProxyAPI provider: {error}");
+                }
+            }
         }
         self.registry(pool).remove(id).await?;
         if shared {

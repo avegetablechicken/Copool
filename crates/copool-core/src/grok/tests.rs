@@ -1618,3 +1618,52 @@ async fn interrupted_usage_keeps_cached_quota_without_renewing_and_recovers() {
     assert!(card.usage_error.is_none());
     assert_eq!(card.usage.unwrap().one_week.unwrap().used_percent, 17.0);
 }
+
+/// A provider Grok Build is on that goes, its last card deleted or itself
+/// removed, takes Grok Build off its gateway as an account's switch does;
+/// a card deleted beside another keeps it there.
+#[tokio::test]
+async fn a_provider_in_use_that_goes_takes_grok_build_off_its_gateway() {
+    let h = harness(true).await;
+    h.sign_in(&sign_in_of("alice", "access-alice", later()));
+    h.app.import_current(Pool::Grok).await.unwrap();
+    let config = h.auth.with_file_name("config.toml");
+    let original = "[models]\ndefault = \"grok-4.7\"\n";
+    fs::write(&config, original).unwrap();
+    let version = Arc::new(Mutex::new("0.1.177"));
+    let base = sub2api_server(Arc::new(Mutex::new(Vec::new())), version).await;
+    let id = grok_provider(&h, &base).await;
+    h.app.refresh_provider(Pool::Grok, &id, true).await.unwrap();
+    *h.fake.gateway.lock().unwrap() = Some(json!({"object": "list", "data": [{"id": "grok-4.6"}]}));
+    h.app
+        .set_grok_environment(Arc::new(|names: &[&str], _now: bool| {
+            names
+                .iter()
+                .map(|name| (*name == "XAI_API_KEY").then(|| "sub2api-key".to_owned()))
+                .collect()
+        }));
+    let provider_cards = sub2api_cards(cards(&h.app).await);
+    assert_eq!(provider_cards.len(), 2);
+    h.app
+        .switch_account(Pool::Grok, &provider_cards[0].id)
+        .await
+        .unwrap();
+    assert_ne!(fs::read_to_string(&config).unwrap(), original);
+    // Another card stays to be on it for.
+    h.app
+        .delete_account(Pool::Grok, &provider_cards[0].id)
+        .await
+        .unwrap();
+    assert_eq!(h.app.ops(Pool::Grok).provider_in_use(), Some(id.clone()));
+    // The provider itself goes.
+    h.app.remove_provider(Pool::Grok, &id).await.unwrap();
+    assert_eq!(fs::read_to_string(&config).unwrap(), original);
+    assert_eq!(h.app.ops(Pool::Grok).provider_in_use(), None);
+    let store = h.app.grok_load().unwrap();
+    assert!(store.config_record.is_none() && store.config_provider.is_none());
+    // Its login is as it was.
+    assert_eq!(
+        pool_login::grok::email(&h.live()).as_deref(),
+        Some("alice@example.com")
+    );
+}

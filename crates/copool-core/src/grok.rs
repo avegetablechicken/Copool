@@ -234,6 +234,9 @@ impl PoolOps for GrokLogins<'_> {
     fn provider_in_use(&self) -> Option<String> {
         self.0.grok_provider_in_use()
     }
+    fn leave_provider<'a>(&'a self, id: &'a str) -> Response<'a, ()> {
+        Box::pin(self.0.grok_leave_provider(id))
+    }
     fn import_current(&self) -> Response<'_, usize> {
         Box::pin(self.0.grok_import_current())
     }

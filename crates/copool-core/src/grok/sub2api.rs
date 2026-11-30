@@ -537,6 +537,25 @@ impl Application {
             ..Default::default()
         })
     }
+    /// Takes Grok Build off the gateway of the provider of this id, if it
+    /// is on it, as an account's switch does: as the provider goes, no
+    /// switch would take it off any more. Its login stays as it is.
+    pub(super) async fn grok_leave_provider(&self, id: &str) -> Result<()> {
+        let _op = self.grok.logins.operations.lock().await;
+        let _lock = self.grok.logins.store.lock().await;
+        let mut store = self.grok_load()?;
+        if self.grok_provider(&store) != Some(id) {
+            return Ok(());
+        }
+        let path = self.grok_config_path();
+        let left = leave_gateway(&path, &mut store)?;
+        if let Err(error) = self.grok_save(&store) {
+            restore_left(&path, left);
+            return Err(error);
+        }
+        self.publish();
+        Ok(())
+    }
     async fn grok_apply_config(
         &self,
         path: &Path,
