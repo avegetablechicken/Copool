@@ -251,65 +251,11 @@ pub(crate) fn quota_summary(value: &Value, now: i64) -> Option<UsageSnapshot> {
             ));
         }
     }
-    Some(usage)
-}
-
-/// Models that hold no quota of the shared pools.
-const MODEL_BLACKLIST: [&str; 9] = [
-    "MODEL_CHAT_20706",
-    "MODEL_CHAT_23310",
-    "MODEL_GOOGLE_GEMINI_2_5_FLASH",
-    "MODEL_GOOGLE_GEMINI_2_5_FLASH_THINKING",
-    "MODEL_GOOGLE_GEMINI_2_5_FLASH_LITE",
-    "MODEL_GOOGLE_GEMINI_2_5_PRO",
-    "MODEL_PLACEHOLDER_M19",
-    "MODEL_PLACEHOLDER_M9",
-    "MODEL_PLACEHOLDER_M12",
-];
-
-/// `fetchAvailableModels`, for an account without the summary: each pool's
-/// five-hour window is its model with the least left. None without models.
-pub(crate) fn available_models(value: &Value, now: i64) -> Option<UsageSnapshot> {
-    let models = value.get("models")?.as_object()?;
-    let mut usage = snapshot(now);
-    let mut found = false;
-    for (key, model) in models {
-        if model.get("isInternal").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        let Some(label) = ["displayName", "label"]
-            .iter()
-            .find_map(|k| model.get(*k).and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|label| !label.is_empty())
-        else {
-            continue;
-        };
-        let id = model.get("model").and_then(Value::as_str).unwrap_or(key);
-        if MODEL_BLACKLIST.contains(&id) {
-            continue;
-        }
-        let quota = model.get("quotaInfo");
-        let remaining = quota
-            .and_then(|q| q.get("remainingFraction"))
-            .and_then(number)
-            .unwrap_or(0.0);
-        let reset = quota.and_then(|q| q.get("resetTime")).and_then(reset_at);
-        let slot = if label.to_ascii_lowercase().contains("gemini") {
-            &mut usage.five_hour
-        } else {
-            &mut usage.third_party_five_hour
-        };
-        let candidate = window(remaining, reset, FIVE_HOURS, now);
-        if slot
-            .as_ref()
-            .is_none_or(|w| candidate.used_percent > w.used_percent)
-        {
-            *slot = Some(candidate);
-        }
-        found = true;
-    }
-    found.then_some(usage)
+    (usage.five_hour.is_some()
+        || usage.one_week.is_some()
+        || usage.third_party_five_hour.is_some()
+        || usage.third_party_one_week.is_some())
+    .then_some(usage)
 }
 
 /// Why a usage request failed.
@@ -349,18 +295,19 @@ pub(crate) fn status_error(what: &str, status: u16, body: &Value) -> String {
     }
     error
 }
-/// One quota request: its parsed usage, none for a reply without quota.
-async fn quota(
+/// Read the explicitly named windows with the CLI client. Cloud Code can omit
+/// Gemini for the desktop client even when its version is current. Per-model
+/// `quotaInfo` is an effective limit with no period: a weekly limit can win,
+/// so `fetchAvailableModels` cannot fill missing Session or Weekly windows.
+pub(crate) async fn fetch_usage(
     network: &dyn Network,
-    path: &str,
-    parse: fn(&Value, i64) -> Option<UsageSnapshot>,
     token: &str,
     proxy: &str,
     now: i64,
-) -> std::result::Result<Option<UsageSnapshot>, Failure> {
+) -> std::result::Result<UsageSnapshot, Failure> {
     let (status, body) = network
         .cloud(
-            path,
+            QUOTA_SUMMARY_PATH,
             token,
             empty(),
             &crate::proxy_service::antigravity::cli_agent(),
@@ -379,64 +326,13 @@ async fn quota(
             };
             Err(Failure::Denied(error))
         }
-        200..=299 => Ok(parse(&body, now)),
+        200..=299 => quota_summary(&body, now)
+            .ok_or_else(|| Failure::Other("Antigravity reported no quota windows".into())),
         _ => Err(Failure::Other(status_error(
             "Antigravity usage request",
             status,
             &body,
         ))),
-    }
-}
-/// The account's quota. The summary reports the shared pools; an account
-/// whose Gemini models have no shared pool there (a Google AI Pro account,
-/// say) reports their five-hour window per model, as does any account
-/// without the summary.
-pub(crate) async fn fetch_usage(
-    network: &dyn Network,
-    token: &str,
-    proxy: &str,
-    now: i64,
-) -> std::result::Result<UsageSnapshot, Failure> {
-    let summary = match quota(
-        network,
-        QUOTA_SUMMARY_PATH,
-        quota_summary,
-        token,
-        proxy,
-        now,
-    )
-    .await
-    {
-        Err(Failure::Other(error)) => Err(error),
-        Err(failure) => return Err(failure),
-        Ok(summary) => Ok(summary),
-    };
-    if let Ok(Some(usage)) = &summary {
-        if usage.five_hour.is_some() || usage.one_week.is_some() {
-            return Ok(usage.clone());
-        }
-    }
-    let models = quota(
-        network,
-        FETCH_MODELS_PATH,
-        available_models,
-        token,
-        proxy,
-        now,
-    )
-    .await;
-    match (summary, models) {
-        (_, Err(failure @ (Failure::Expired | Failure::Denied(_)))) => Err(failure),
-        (Ok(Some(mut usage)), Ok(Some(models))) => {
-            usage.five_hour = models.five_hour;
-            if usage.third_party_five_hour.is_none() && usage.third_party_one_week.is_none() {
-                usage.third_party_five_hour = models.third_party_five_hour;
-            }
-            Ok(usage)
-        }
-        (Ok(Some(usage)), _) | (_, Ok(Some(usage))) => Ok(usage),
-        (Err(error), _) | (_, Err(Failure::Other(error))) => Err(Failure::Other(error)),
-        (Ok(None), Ok(None)) => Err(Failure::Other("Antigravity reported no quota".into())),
     }
 }
 /// The tokens of a renewal, to put in any document of its login.

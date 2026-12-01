@@ -16,12 +16,12 @@ https://www.googleapis.com/auth/userinfo.profile \
 https://www.googleapis.com/auth/cclog \
 https://www.googleapis.com/auth/experimentsandconfigs \
 https://www.googleapis.com/auth/aicode openid";
+#[cfg(test)]
+use crate::antigravity_cloud::quota_summary;
 pub(crate) use crate::antigravity_cloud::{
     agent, credits, empty, Http, Network, Reply, FETCH_MODELS_PATH, GENERATE_PATH,
     LOAD_CODE_ASSIST_PATH,
 };
-#[cfg(test)]
-use crate::antigravity_cloud::{available_models, quota_summary};
 use crate::antigravity_cloud::{
     number, reset_at, snapshot, window, CLIENT_ID, CLIENT_SECRET_PARTS, FIVE_HOURS, ONE_WEEK,
     TOKEN_URL,
@@ -110,8 +110,8 @@ fn sub2api_credits(value: &Value) -> Option<CreditSnapshot> {
 
 /// A Sub2api Antigravity account's usage (`/admin/accounts/{id}/usage`): the
 /// same pools as `retrieveUserQuotaSummary`, which Sub2api reads, as groups
-/// of windows with the share used (0-100); else, for an account without
-/// the summary, each model's, pooled as `available_models` does. An account
+/// of windows with the share used (0-100). Per-model `antigravity_quota` has
+/// no period and cannot identify a Session or Weekly window. An account
 /// Sub2api cannot use says why.
 pub(crate) fn sub2api_usage(value: &Value, now: i64) -> Result<UsageSnapshot, String> {
     if value.get("is_forbidden").and_then(Value::as_bool) == Some(true) {
@@ -174,40 +174,10 @@ pub(crate) fn sub2api_usage(value: &Value, now: i64) -> Result<UsageSnapshot, St
             }
         }
     }
-    if !found {
-        for (model, quota) in value
-            .get("antigravity_quota")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-        {
-            let Some(remaining) = left(quota) else {
-                continue;
-            };
-            let slot = if model.to_ascii_lowercase().contains("gemini") {
-                &mut usage.five_hour
-            } else {
-                &mut usage.third_party_five_hour
-            };
-            let candidate = window(
-                remaining,
-                quota.get("reset_time").and_then(reset_at),
-                FIVE_HOURS,
-                now,
-            );
-            if slot
-                .as_ref()
-                .is_none_or(|w| candidate.used_percent > w.used_percent)
-            {
-                *slot = Some(candidate);
-            }
-            found = true;
-        }
-    }
     if found {
         Ok(usage)
     } else {
-        Err("Sub2api reports no Antigravity quota for this account".into())
+        Err("Sub2api reports no Antigravity quota windows for this account".into())
     }
 }
 /// The Cloud Code project of the account's messages, from `loadCodeAssist`.
@@ -523,22 +493,6 @@ mod tests {
             (50.0, ONE_WEEK)
         );
         assert!(quota_summary(&json!({}), 0).is_none());
-    }
-
-    #[test]
-    fn available_models_pool_by_the_model_with_the_least_left() {
-        let models = json!({"models": {
-            "a": {"model": "MODEL_A", "displayName": "Gemini 3 Pro", "quotaInfo": {"remainingFraction": 0.4}},
-            "b": {"displayName": "Gemini 3 Flash", "quotaInfo": {"remainingFraction": 0.9}},
-            "c": {"displayName": "Claude Sonnet", "quotaInfo": {"remainingFraction": 0.7}},
-            "internal": {"displayName": "Gemini Internal", "isInternal": true},
-            "old": {"model": "MODEL_GOOGLE_GEMINI_2_5_PRO", "displayName": "Gemini 2.5 Pro"}
-        }});
-        let usage = available_models(&models, 0).unwrap();
-        assert_eq!(usage.five_hour.unwrap().used_percent, 60.0);
-        assert_eq!(usage.third_party_five_hour.unwrap().used_percent, 30.0);
-        assert!(usage.one_week.is_none());
-        assert!(available_models(&json!({"models": {}}), 0).is_none());
     }
 
     #[test]

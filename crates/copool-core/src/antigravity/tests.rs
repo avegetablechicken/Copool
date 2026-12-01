@@ -81,6 +81,7 @@ struct Fake {
     remaining: Mutex<f64>,
     /// The Gemini weekly quota, when a test overrides the usual 90% left.
     weekly_remaining: Mutex<Option<f64>>,
+    quota_reply: Mutex<Option<api::Reply>>,
     /// The summary reports only the third-party pool, the Gemini models
     /// their quota one by one, as for a client Cloud Code does not show the
     /// Gemini pool.
@@ -129,6 +130,11 @@ impl Network for Fake {
         proxy: &'a str,
     ) -> Response<'a, api::Reply> {
         self.call(format!("{path} {token} {agent} {proxy}"));
+        if path == api::QUOTA_SUMMARY_PATH {
+            if let Some(reply) = self.quota_reply.lock().unwrap().clone() {
+                return Box::pin(async move { Ok(reply) });
+            }
+        }
         if let Some((_, error)) = self
             .denied
             .lock()
@@ -621,28 +627,27 @@ async fn quota_permission_errors_reach_the_card_without_consuming_a_renewal() {
         "message": "You do not have a valid license of this product. (#3501)",
         "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SUBSCRIPTION_REQUIRED"}]
     }});
-    for method in [api::QUOTA_SUMMARY_PATH, api::FETCH_MODELS_PATH] {
-        h.fake
-            .per_model_gemini
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        *h.fake.denied.lock().unwrap() = Some((method, body.clone()));
-        let start = h.fake.calls().len();
-        let error = h
-            .app
-            .refresh_usage(Pool::Antigravity, &card.id)
-            .await
-            .unwrap_err();
-        assert!(error.starts_with("error.antigravity.quota_license_format"));
-        assert!(error.contains("HTTP 403 PERMISSION_DENIED SUBSCRIPTION_REQUIRED"));
-        assert!(error.contains("(#3501)"));
-        let calls = h.fake.calls();
-        assert!(calls[start..].last().unwrap().starts_with(method));
-        assert_eq!(h.fake.renewals(), 0);
-        let updated = cards(&h.app).await.remove(0);
-        assert_eq!(updated.usage_error.as_deref(), Some(error.as_str()));
-        assert_eq!(updated.renewal.as_deref(), Some("always"));
-        assert!(updated.usage.is_some());
-    }
+    let method = api::QUOTA_SUMMARY_PATH;
+    h.fake
+        .per_model_gemini
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    *h.fake.denied.lock().unwrap() = Some((method, body.clone()));
+    let start = h.fake.calls().len();
+    let error = h
+        .app
+        .refresh_usage(Pool::Antigravity, &card.id)
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("error.antigravity.quota_license_format"));
+    assert!(error.contains("HTTP 403 PERMISSION_DENIED SUBSCRIPTION_REQUIRED"));
+    assert!(error.contains("(#3501)"));
+    let calls = h.fake.calls();
+    assert!(calls[start..].last().unwrap().starts_with(method));
+    assert_eq!(h.fake.renewals(), 0);
+    let updated = cards(&h.app).await.remove(0);
+    assert_eq!(updated.usage_error.as_deref(), Some(error.as_str()));
+    assert_eq!(updated.renewal.as_deref(), Some("always"));
+    assert!(updated.usage.is_some());
 }
 
 #[tokio::test]
@@ -1021,7 +1026,49 @@ async fn quota_uses_the_cli_client_to_read_geminis_session_and_week_separately()
 }
 
 #[tokio::test]
-async fn gemini_models_without_a_shared_pool_report_their_five_hour_window() {
+async fn unusable_quota_summaries_report_an_error_without_using_model_quota() {
+    let h = harness(true).await;
+    h.app
+        .import_json(
+            Pool::Antigravity,
+            &login_of("alice", "access-alice", later()).to_string(),
+        )
+        .await
+        .unwrap();
+    let before = cards(&h.app).await.remove(0);
+    let prior = serde_json::to_value(&before.usage).unwrap();
+    for (status, body) in [
+        (200, json!({})),
+        (200, json!({"groups": []})),
+        (
+            200,
+            json!({"groups": [{"buckets": [{"bucketId": "unknown", "remainingFraction": 0.01}]}]}),
+        ),
+        (503, json!({"error": {"message": "unavailable"}})),
+    ] {
+        *h.fake.quota_reply.lock().unwrap() = Some((status, body));
+        h.fake.calls.lock().unwrap().clear();
+        let error = h
+            .app
+            .refresh_usage(Pool::Antigravity, &before.id)
+            .await
+            .unwrap_err();
+        if status == 200 {
+            assert_eq!(error, "Antigravity reported no quota windows");
+        } else {
+            assert!(error.contains("HTTP 503"), "{error}");
+        }
+        let after = cards(&h.app).await.remove(0);
+        assert_eq!(serde_json::to_value(&after.usage).unwrap(), prior);
+        assert_eq!(after.usage_error.as_deref(), Some(error.as_str()));
+        let calls = h.fake.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].starts_with(api::QUOTA_SUMMARY_PATH));
+    }
+}
+
+#[tokio::test]
+async fn missing_gemini_windows_are_not_filled_from_ambiguous_model_quota() {
     let h = harness(true).await;
     h.fake
         .per_model_gemini
@@ -1036,15 +1083,14 @@ async fn gemini_models_without_a_shared_pool_report_their_five_hour_window() {
     let card = cards(&h.app).await.remove(0);
     assert!(card.usage_error.is_none());
     let usage = card.usage.unwrap();
-    // The Gemini model with the least left; Gemini has no weekly window.
-    let five = usage.five_hour.unwrap();
-    assert_eq!(
-        (five.used_percent, five.window_seconds),
-        (25.0, 5 * 60 * 60)
-    );
-    assert_eq!(five.reset_at, Some(1_795_209_533));
-    assert!(usage.one_week.is_none());
-    // The summary's pool wins over its models one by one.
+    // The model quota cannot distinguish a session from a week. Keep both
+    // unknown, while retaining the explicitly reported Claude windows.
+    assert!(usage.five_hour.is_none() && usage.one_week.is_none());
+    assert!(!h
+        .fake
+        .calls()
+        .iter()
+        .any(|call| call.starts_with(api::FETCH_MODELS_PATH)));
     assert_eq!(usage.third_party_five_hour.unwrap().used_percent, 25.0);
     assert_eq!(usage.third_party_one_week.unwrap().used_percent, 0.0);
     assert_eq!(usage.plan_type.as_deref(), Some("pro"));
@@ -1948,7 +1994,7 @@ async fn a_sub2api_card_puts_agy_on_the_gemini_api_and_an_account_takes_it_back(
 }
 
 #[test]
-fn sub2apis_antigravity_usage_is_its_quota_groups_else_each_models() {
+fn sub2apis_antigravity_usage_requires_explicit_quota_windows() {
     let now = 1_000;
     let groups = sub2api_usage(
         &json!({"subscription_tier": "ULTRA", "subscription_tier_raw": "g1-ultra-lite-tier", "antigravity_quota_groups": [
@@ -1961,7 +2007,7 @@ fn sub2apis_antigravity_usage_is_its_quota_groups_else_each_models() {
     assert_eq!(groups.plan_type.as_deref(), Some("ultra 5x"));
     assert_eq!(groups.five_hour.as_ref().unwrap().used_percent, 12.5);
     assert!(groups.third_party_five_hour.is_none() && groups.one_week.is_none());
-    // Each model's, pooled by the one with the least left.
+    // A reset alone does not say which period limits a model.
     let models = sub2api_usage(
         &json!({"subscription_tier": "UNKNOWN", "antigravity_quota": {
             "gemini-3-pro": {"utilization": 40, "reset_time": "2099-01-01T00:00:00Z"},
@@ -1970,12 +2016,10 @@ fn sub2apis_antigravity_usage_is_its_quota_groups_else_each_models() {
         }}),
         now,
     )
-    .unwrap();
-    assert!(models.plan_type.is_none());
-    assert_eq!(models.five_hour.as_ref().unwrap().used_percent, 40.0);
+    .unwrap_err();
     assert_eq!(
-        models.third_party_five_hour.as_ref().unwrap().used_percent,
-        70.0
+        models,
+        "Sub2api reports no Antigravity quota windows for this account"
     );
     // An account Sub2api cannot use says why.
     for (body, error) in [
@@ -1989,7 +2033,7 @@ fn sub2apis_antigravity_usage_is_its_quota_groups_else_each_models() {
         ),
         (
             json!({}),
-            "Sub2api reports no Antigravity quota for this account",
+            "Sub2api reports no Antigravity quota windows for this account",
         ),
     ] {
         assert_eq!(sub2api_usage(&body, now).unwrap_err(), error);
