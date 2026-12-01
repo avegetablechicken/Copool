@@ -151,14 +151,14 @@ pub(crate) fn reset_at(value: &Value) -> Option<i64> {
 /// How far an idle window's reset may fall short of a whole window from now:
 /// the request's time and the two clocks may differ by this much.
 const IDLE_MARGIN: i64 = 90;
-/// A window as the cards take it. An idle window, untouched, reports its
-/// reset a whole window from each request, rolling on; it starts with the
-/// first use, its reset then fixed. As the other pools' idle windows, it has
-/// no reset time, so that a hi may start it. The share used keeps its
-/// precision: a little use must not read as none.
+/// Weekly resets are reported as-is. Only untouched five-hour sessions
+/// lose their rolling placeholder reset, so the shared card rules show
+/// them as not started and allow a greeting to start the session.
 pub(crate) fn window(remaining: f64, reset_at: Option<i64>, seconds: i64, now: i64) -> UsageWindow {
     let remaining = remaining.clamp(0.0, 1.0);
-    let idle = remaining >= 1.0 && reset_at.is_some_and(|at| at - now >= seconds - IDLE_MARGIN);
+    let idle = seconds == FIVE_HOURS
+        && remaining >= 1.0
+        && reset_at.is_some_and(|at| at - now >= seconds - IDLE_MARGIN);
     UsageWindow {
         clock_offset_seconds: None,
         used_percent: ((1.0 - remaining) * 1_000_000.0).round() / 10_000.0,
@@ -235,6 +235,9 @@ pub(crate) fn quota_summary(value: &Value, now: i64) -> Option<UsageSnapshot> {
         let Some(remaining) = bucket.get("remainingFraction").and_then(number) else {
             continue;
         };
+        if bucket.get("disabled").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
         let (slot, seconds) = match bucket.get("bucketId").and_then(Value::as_str) {
             Some("gemini-5h") => (&mut usage.five_hour, FIVE_HOURS),
             Some("gemini-weekly") => (&mut usage.one_week, ONE_WEEK),
@@ -302,6 +305,7 @@ pub(crate) fn status_error(what: &str, status: u16, body: &Value) -> String {
 pub(crate) async fn fetch_usage(
     network: &dyn Network,
     token: &str,
+    project: Option<&str>,
     proxy: &str,
     now: i64,
 ) -> std::result::Result<UsageSnapshot, Failure> {
@@ -309,7 +313,7 @@ pub(crate) async fn fetch_usage(
         .cloud(
             QUOTA_SUMMARY_PATH,
             token,
-            empty(),
+            project.map_or_else(empty, |project| json!({"project": project})),
             &crate::proxy_service::antigravity::cli_agent(),
             proxy,
         )

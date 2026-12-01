@@ -442,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_windows_roll_their_reset_and_show_none() {
+    fn idle_sessions_have_no_reset_but_weekly_resets_are_preserved() {
         let now = 1_795_197_000;
         let at = |offset: i64| {
             chrono::DateTime::from_timestamp(now + offset, 0)
@@ -461,7 +461,10 @@ mod tests {
         let usage = quota_summary(&summary, now).unwrap();
         let idle = usage.third_party_five_hour.unwrap();
         assert_eq!((idle.used_percent, idle.reset_at), (0.0, None));
-        assert_eq!(usage.third_party_one_week.unwrap().reset_at, None);
+        assert_eq!(
+            usage.third_party_one_week.unwrap().reset_at,
+            Some(now + ONE_WEEK + 20)
+        );
         assert_eq!(
             usage.five_hour.unwrap().reset_at,
             Some(now + FIVE_HOURS - 180)
@@ -493,6 +496,20 @@ mod tests {
             (50.0, ONE_WEEK)
         );
         assert!(quota_summary(&json!({}), 0).is_none());
+    }
+
+    #[test]
+    fn disabled_or_non_percentage_buckets_are_not_available_quota() {
+        let summary = json!({"groups": [{"buckets": [
+            {"bucketId": "gemini-5h", "remainingFraction": 1, "disabled": true},
+            {"bucketId": "gemini-weekly", "remainingAmount": 100},
+            {"bucketId": "3p-5h", "remainingFraction": 0},
+            {"bucketId": "3p-weekly", "remainingFraction": 0.5}
+        ]}]});
+        let usage = quota_summary(&summary, 100).unwrap();
+        assert!(usage.five_hour.is_none() && usage.one_week.is_none());
+        assert_eq!(usage.third_party_five_hour.unwrap().used_percent, 100.0);
+        assert_eq!(usage.third_party_one_week.unwrap().used_percent, 50.0);
     }
 
     #[test]

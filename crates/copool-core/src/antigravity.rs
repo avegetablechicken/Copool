@@ -712,10 +712,11 @@ impl Application {
         let proxy = self.account_proxy(&account.proxy_url)?;
         let now = now_unix_seconds();
         let asking = proxy.as_str();
+        let quota_project = account.own.project.as_deref();
         let used = logins
             .use_token(&begun, forced, &proxy, now, |document| async move {
                 let token = pool_login::antigravity::access_token(&document).unwrap_or_default();
-                asked(fetch_usage(network, &token, asking, now).await)
+                asked(fetch_usage(network, &token, quota_project, asking, now).await)
             })
             .await;
         // The account's name and plan, with the token that worked.
@@ -904,8 +905,18 @@ pub(crate) async fn cloud_hello(
     usage: Option<&crate::models::UsageSnapshot>,
     only: Option<bool>,
 ) -> Result<Hello> {
-    let agent = api::agent();
-    let call = |path: &'static str, body: Value| network.cloud(path, token, body, &agent, proxy);
+    let desktop_agent = api::agent();
+    let cli_agent = crate::proxy_service::antigravity::cli_agent();
+    // Gemini agent models are gated on the CLI client, for both discovery
+    // and generation. Project discovery still requires the desktop client.
+    let call = |path: &'static str, body: Value| {
+        let agent = if path == api::LOAD_CODE_ASSIST_PATH {
+            &desktop_agent
+        } else {
+            &cli_agent
+        };
+        network.cloud(path, token, body, agent, proxy)
+    };
     let answer = |what: &str, (status, body): api::Reply| match status {
         200..=299 => Ok(Some(body)),
         _ if crate::antigravity_cloud::unauthenticated(status, &body) => Ok(None),

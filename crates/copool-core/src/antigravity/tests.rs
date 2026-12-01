@@ -69,6 +69,7 @@ impl Live {
 #[derive(Default)]
 struct Fake {
     calls: Mutex<Vec<String>>,
+    quota_bodies: Mutex<Vec<Value>>,
     /// The messages sent: project and model of each.
     messages: Mutex<Vec<(String, String)>>,
     /// Refresh tokens Google refuses.
@@ -131,6 +132,7 @@ impl Network for Fake {
     ) -> Response<'a, api::Reply> {
         self.call(format!("{path} {token} {agent} {proxy}"));
         if path == api::QUOTA_SUMMARY_PATH {
+            self.quota_bodies.lock().unwrap().push(body.clone());
             if let Some(reply) = self.quota_reply.lock().unwrap().clone() {
                 return Box::pin(async move { Ok(reply) });
             }
@@ -220,6 +222,15 @@ impl Network for Fake {
                         {"creditType": "GOOGLE_ONE_AI", "creditAmount": "1000", "minimumCreditAmountForUsage": "50"}
                     ]}, "cloudaicompanionProject": "project-1"}),
                 ),
+                // The desktop catalog offers Claude agents but no Gemini
+                // agents, even while the CLI quota has Gemini windows.
+                api::FETCH_MODELS_PATH if !quota_client => (
+                    200,
+                    json!({"models": {
+                        "gemini-3-flash": {"quotaInfo": {"remainingFraction": 1, "resetTime": "2026-12-01T11:56:08Z"}},
+                        "claude-sonnet-5-5-low": {"quotaInfo": {"remainingFraction": 1, "resetTime": "2026-12-01T11:56:08Z"}}
+                    }, "defaultAgentModelId": "claude-sonnet-5-5-low"}),
+                ),
                 api::FETCH_MODELS_PATH => (
                     200,
                     json!({"models": {
@@ -228,6 +239,10 @@ impl Network for Fake {
                         "claude-sonnet-5-5-low": {"displayName": "Claude Sonnet 5.5 (Low)", "quotaInfo": {"remainingFraction": 1, "resetTime": "2026-11-20T22:59:41Z"}},
                         "gpt-oss-120b-medium": {"displayName": "GPT-OSS 120B (Medium)", "quotaInfo": {"remainingFraction": 1, "resetTime": "2026-11-20T22:59:41Z"}}
                     }, "defaultAgentModelId": "gemini-3.8-flash-low", "commandModelIds": ["gemini-3-flash"]}),
+                ),
+                api::GENERATE_PATH if !quota_client => (
+                    400,
+                    json!({"error": {"status": "INVALID_ARGUMENT", "message": "Unsupported client"}}),
                 ),
                 api::GENERATE_PATH => (200, json!({"response": {"candidates": []}})),
                 _ => (404, Value::Null),
@@ -1005,7 +1020,7 @@ async fn quota_uses_the_cli_client_to_read_geminis_session_and_week_separately()
     assert!(desktop.five_hour.is_none() && desktop.one_week.is_none());
     fake.calls.lock().unwrap().clear();
 
-    let usage = fetch_usage(&fake, "access", "", 1_796_094_000)
+    let usage = fetch_usage(&fake, "access", None, "", 1_796_094_000)
         .await
         .unwrap_or_else(|_| panic!("quota request failed"));
     let session = usage.five_hour.unwrap();
@@ -1191,6 +1206,28 @@ fn a_hi_asks_the_models_of_its_idle_windows() {
     );
     assert_eq!(targets(Some(&usage(None, None)), Some(false)), ["gemini"]);
     assert!(hello_targets((None, Some("claude".into())), None, Some(false), 100).is_err());
+    let mut rolling = usage(Some(200), Some(200));
+    rolling.five_hour = Some(crate::antigravity_cloud::window(
+        1.0,
+        Some(18_100),
+        18_000,
+        100,
+    ));
+    rolling.third_party_five_hour = rolling.five_hour.clone();
+    assert_eq!(targets(Some(&rolling), None), ["gemini", "claude"]);
+}
+
+#[tokio::test]
+async fn quota_requests_include_the_known_project_like_the_cli() {
+    let fake = Fake::default();
+    assert!(fetch_usage(&fake, "access", Some("project-1"), "", 100)
+        .await
+        .is_ok());
+    assert!(fetch_usage(&fake, "access", None, "", 100).await.is_ok());
+    assert_eq!(
+        *fake.quota_bodies.lock().unwrap(),
+        [json!({"project": "project-1"}), json!({})]
+    );
 }
 
 // A hi without a model says which pool's is missing and what its week has
@@ -1223,6 +1260,36 @@ fn a_hi_without_a_model_says_which_pool_lacks_one() {
         error((None, None), None, Some(false)),
         "Antigravity lists no Gemini model to say hi to"
     );
+}
+
+#[tokio::test]
+async fn a_hi_uses_cli_models_and_generation_but_desktop_project_discovery() {
+    let fake = Fake::default();
+    let result = cloud_hello(&fake, "access", "", None, None, Some(false))
+        .await
+        .unwrap();
+    assert!(matches!(result, Hello::Said));
+    assert_eq!(
+        *fake.messages.lock().unwrap(),
+        vec![("project-1".into(), "gemini-3.8-flash-low".into())]
+    );
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 3);
+    for (call, path, agent) in [
+        (&calls[0], api::LOAD_CODE_ASSIST_PATH, api::agent()),
+        (
+            &calls[1],
+            api::FETCH_MODELS_PATH,
+            crate::proxy_service::antigravity::cli_agent(),
+        ),
+        (
+            &calls[2],
+            api::GENERATE_PATH,
+            crate::proxy_service::antigravity::cli_agent(),
+        ),
+    ] {
+        assert_eq!(call, &format!("{path} access {agent} "));
+    }
 }
 
 #[tokio::test]

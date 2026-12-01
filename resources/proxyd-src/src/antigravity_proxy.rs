@@ -363,7 +363,14 @@ pub(super) async fn remote_usage(
     };
     async fn fetch(candidate: &ProxyCandidate) -> Result<crate::models::UsageSnapshot, Failure> {
         let (token, proxy) = (&candidate.access_token, &candidate.proxy_url);
-        let mut usage = fetch_usage(&Http, token, proxy, crate::utils::now_unix_seconds()).await?;
+        let mut usage = fetch_usage(
+            &Http,
+            token,
+            proxy_form::project(&candidate.auth_json),
+            proxy,
+            crate::utils::now_unix_seconds(),
+        )
+        .await?;
         // The credits, from `loadCodeAssist`; none when it fails.
         usage.credits = Http
             .cloud(LOAD_CODE_ASSIST_PATH, token, empty(), &agent(), proxy)

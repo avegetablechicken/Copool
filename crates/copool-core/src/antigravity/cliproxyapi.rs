@@ -63,7 +63,7 @@ impl Network for Relayed<'_> {
 }
 
 pub(crate) async fn usage(relay: &Relay<'_>, now: i64) -> Result<UsageSnapshot, String> {
-    antigravity_cloud::fetch_usage(&Relayed(relay), TOKEN, "", now)
+    antigravity_cloud::fetch_usage(&Relayed(relay), TOKEN, None, "", now)
         .await
         .map_err(|failure| match failure {
             Failure::Expired => SIGN_IN_EXPIRED.into(),

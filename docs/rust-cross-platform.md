@@ -1,5 +1,9 @@
 # Rust 跨平台版本
 
+2026-12-01（Antigravity Weekly 与 Say hi）：对照本机 `agy` 1.5.12 的函数表及 ARM64 反汇编，核对 `fetchRetrieveUserQuotaSummary`、`mapQuotaSummary` 与 `quotaStatus`；同一账号的真实只读请求确认，桌面客户端的模型列表没有 Gemini agent，CLI 客户端同时返回 Gemini agent 和明确的 Gemini weekly／5h 额度。Say hi 的模型查询及消息生成改用已有 CLI User-Agent，project／套餐发现仍用桌面标识；额度请求携带已知 project。Weekly 不再套用 Session 的滚动空闲判定，保留服务端重置时间；仅空闲五小时 Session 清掉占位时间。通用卡片显示、百分比格式和问候调度规则未改，因此 Session 继续显示“尚未开始”，Weekly 显示重置倒计时／精确时间。禁用桶及没有百分比的桶不显示为可用百分比额度。官方账号与 CLIProxyAPI 共用问候修复，官方账号、Sub2api 与独立 daemon 共用窗口解析修复。
+
+最终 macOS `python3 scripts/test_rust.py --offline` 通过：核心 820 项通过、2 项忽略，desktop 9 项、前端 271 项通过；格式、UI 语法及独立 daemon 检查通过（daemon 保留未使用代码警告）。问候客户端回归在旧代码上复现“没有 Gemini 模型”，修复后通过。真实账号只读查询模型和用量，未发送 hi、续期、导入或切换；未打包、安装或重启应用，Tauri 界面及 Windows/Linux 实机未验收。
+
 2026-12-01（Sub2api 刷新失败保留完整缓存）：参照 OpenQuota 的失败快照策略，四个池的 Sub2api 列表请求或任一所请求账号的额度请求／解析失败时，整轮返回错误，保留上次成功的账号列表、身份、套餐及额度，仅记录本轮错误；不提交此前已查成功的部分，不新增查询失败的账号，也不移除本轮未列出的旧账号。首次同步失败不留下部分账号，普通刷新与显式同步遵守同一规则；单账号刷新仍只影响所请求账号。下一轮完整成功后正常增删账号并清除错误，成功的空列表仍清空卡片。列表、额度及版本请求共用管理会话重试和同轮 HTTP 客户端；只有 HTTP 401 且顶层 `code` 为 `TOKEN_EXPIRED` 才重新登录并重试一次，符合 Sub2api `admin_auth.go` 的管理员 JWT 过期响应。普通 401、`INVALID_TOKEN`、`TOKEN_REVOKED`、403 和上游嵌套的 `token_expired` 不触发管理员重登。按服务器 `expires_in` 的实际有效期复用登录，不提前 60 秒重登；未给有效期时等服务器明确报告过期。版本查询失败仍保留已知版本，Codex 空闲窗口的可选二次确认失败仍保留第一次有效读数。回归测试使用临时目录与本地模拟服务，覆盖失败不增删账号、不写入部分额度、首次同步失败、重启保留、成功恢复及两类 Token 错误的重试边界；macOS 上 `cargo test -p copool-core --locked` 817 项通过、2 项忽略，格式及 diff 检查通过。未连接真实上游，未在 Windows/Linux 实机验证，未打包或安装。
 
 2026-12-01（Add 菜单的提供方图标）：设置页 Add 下拉菜单的 Sub2API 和 CLIProxyAPI 项目前显示与设置条目相同的图标及配色；Sub2API 二级菜单保留各应用图标。两处共用 `provider-header.js` 的图标创建函数和 CSS。UI 语法、菜单图标冒烟检查和前端 271 项测试通过，临时 CRLF 副本同样通过；尚未在桌面应用内验收，Windows/Linux 未实机验证。
