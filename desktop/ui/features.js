@@ -145,9 +145,10 @@ function providerMode(body, providers, provider, rerender) {
 /// The provider forms shown open, as `<pool>:<id>`, `cliproxyapi:<id>` for a
 /// CLIProxyAPI provider's single form.
 const expandedProviders = new Set();
+const providerHeader = window.CopoolProviderHeader.create({ el });
 /// A provider's form: its header, which opens and closes it, and removes
 /// it; its fields (`fill`) when open; and its TLS switch and save.
-function providerForm({ key, title, brand, saved, provider, remove, removed, fill, save, savedNotice, rerender }) {
+function providerForm({ key, kind, title, brand, saved, provider, remove, removed, fill, save, savedNotice, rerender }) {
   const form = el("form", "provider-form");
   const header = el("div", "row provider-header");
   const toggle = button("", null, "provider-toggle", () => {
@@ -160,7 +161,7 @@ function providerForm({ key, title, brand, saved, provider, remove, removed, fil
   const chevron = icon("chevron-down");
   chevron.classList.add("provider-chevron");
   if (!expandedProviders.has(key)) chevron.classList.add("collapsed");
-  toggle.append(chevron, ...(brand ? [brand] : []), el("span", "", title));
+  toggle.append(chevron, ...providerHeader.contents({ kind, title, brand }));
   const trash = button("", "trash", "icon-btn", () =>
     action(
       async () => {
@@ -230,6 +231,7 @@ function renderProviders(target = null) {
       const saved = providers.isSaved(id);
       return providerForm({
         key: `${target}:${id}`,
+        kind: provider.kind,
         title: providers.name(provider) || P.providerTitle(provider.kind),
         brand: brandIcon(target),
         saved,
@@ -257,6 +259,7 @@ function renderCliProxyApiProviders() {
       const saved = cliProxyApiProviders.isSaved(id);
       return providerForm({
         key: `cliproxyapi:${id}`,
+        kind: "cliproxyapi",
         title: provider.name || P.providerTitle("cliproxyapi"),
         brand: null,
         saved,
@@ -421,7 +424,7 @@ $("provider-add").onclick = ({ currentTarget: trigger }) => {
     closeMenu(true);
     return;
   }
-  showMenu(trigger, P.providerAddMenu(tr, brandIcon, addProvider));
+  showMenu(trigger, P.providerAddMenu(tr, brandIcon, addProvider, providerHeader.icon));
 };
 /// A new provider's form opens, ready to fill in: a Sub2api one in its
 /// pool, a CLIProxyAPI one, which every pool shares, in none.

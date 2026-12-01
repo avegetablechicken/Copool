@@ -873,14 +873,15 @@
   ];
   /// Adding an unofficial provider: its kind, then for Sub2api the pool
   /// whose form opens.
-  function providerAddMenu(tr, icon, add) {
+  function providerAddMenu(tr, icon, add, providerIcon = () => null) {
     return PROVIDER_KINDS.map(([kind, label]) =>
       // A CLIProxyAPI server lists every pool's credentials: its provider is
       // every pool's.
       kind === "cliproxyapi"
-        ? { label, run: () => add(null, kind) }
+        ? { label, icon: providerIcon(kind), run: () => add(null, kind) }
         : {
             label,
+            icon: providerIcon(kind),
             children: ACCOUNT_POOLS.map((pool) => ({
               label: tr(`pool.${pool}`),
               icon: icon(pool),

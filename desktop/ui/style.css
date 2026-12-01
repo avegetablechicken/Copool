@@ -2507,9 +2507,46 @@ button.usage-reset:hover {
   height: 12px;
 }
 
+.provider-logo {
+  display: inline-block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background-color: currentColor;
+  -webkit-mask: var(--provider-logo) center / contain no-repeat;
+  mask: var(--provider-logo) center / contain no-repeat;
+}
+
+/* OpenQuota's transparent provider marks and brand colors. */
+.provider-logo-sub2api {
+  --provider-logo: url("provider-icons/sub2api.svg");
+  color: #39d9e7;
+}
+
+.provider-logo-cliproxyapi {
+  --provider-logo: url("provider-icons/cliproxyapi.svg");
+  color: #9a6b45;
+}
+
+.provider-toggle .provider-chevron {
+  flex: none;
+}
+
+.provider-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .select-menu .provider-brand {
   margin-right: 6px;
   vertical-align: -2px;
+}
+
+.select-menu .provider-logo {
+  margin-right: 6px;
+  vertical-align: -3px;
 }
 
 /* The Claude, Antigravity and Grok providers continue the list in the same block. */
