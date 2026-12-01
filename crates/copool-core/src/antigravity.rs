@@ -825,6 +825,7 @@ pub(crate) fn hello_targets(
     let idle = |window: Option<&crate::models::UsageWindow>| {
         usage.is_none() || window.is_some_and(|w| w.reset_at.is_none_or(|r| r <= now))
     };
+    let offered = (gemini.is_some(), third_party.is_some());
     let targets: Vec<String> = match only {
         Some(true) => third_party.into_iter().collect(),
         Some(false) => gemini.into_iter().collect(),
@@ -849,9 +850,45 @@ pub(crate) fn hello_targets(
         }
     };
     if targets.is_empty() {
-        return Err("Antigravity lists no model to say hi to".into());
+        return Err(no_hello_model(only, offered, usage).into());
     }
     Ok(targets)
+}
+
+/// Why `hello_targets` has no model: the pool asked (`only`; Gemini's when
+/// a card's hi falls back to it, both when neither is `offered`) and what
+/// its weekly window has left, as the usage reads, since Antigravity stops
+/// offering a pool's agent models as its weekly quota runs out.
+fn no_hello_model(
+    only: Option<bool>,
+    (gemini, third_party): (bool, bool),
+    usage: Option<&crate::models::UsageSnapshot>,
+) -> String {
+    let left = |name: &str, third: bool| {
+        let week = usage.and_then(|u| match third {
+            false => u.one_week.as_ref(),
+            true => u.third_party_one_week.as_ref(),
+        })?;
+        let left = format!("{:.1}", (100.0 - week.used_percent).clamp(0.0, 100.0));
+        let left = left.strip_suffix(".0").unwrap_or(&left).to_owned();
+        Some(format!("{name}'s weekly quota has {left}% left"))
+    };
+    let (names, weeks): (&str, Vec<String>) = match only {
+        Some(true) => ("Claude", left("Claude", true).into_iter().collect()),
+        None if !gemini && !third_party => (
+            "Gemini or Claude",
+            [left("Gemini", false), left("Claude", true)]
+                .into_iter()
+                .flatten()
+                .collect(),
+        ),
+        _ => ("Gemini", left("Gemini", false).into_iter().collect()),
+    };
+    let message = format!("Antigravity lists no {names} model to say hi to");
+    match weeks.is_empty() {
+        true => message,
+        false => format!("{message} ({})", weeks.join(", ")),
+    }
 }
 
 /// Says hi with a Cloud Code token, one short message to each of

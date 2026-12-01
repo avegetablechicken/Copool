@@ -1104,6 +1104,38 @@ fn a_hi_asks_the_models_of_its_idle_windows() {
     assert!(hello_targets((None, Some("claude".into())), None, Some(false), 100).is_err());
 }
 
+// A hi without a model says which pool's is missing and what its week has
+// left, as Antigravity stops offering a pool's models as its quota runs out.
+#[test]
+fn a_hi_without_a_model_says_which_pool_lacks_one() {
+    let mut usage = crate::antigravity_cloud::snapshot(100);
+    usage.one_week = Some(crate::antigravity_cloud::window(0.0036, None, 604_800, 100));
+    usage.third_party_one_week = Some(crate::antigravity_cloud::window(1.0, None, 604_800, 100));
+    let error = |models: (Option<&str>, Option<&str>), usage, only| {
+        let models = (models.0.map(str::to_owned), models.1.map(str::to_owned));
+        hello_targets(models, usage, only, 100)
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        error((None, Some("claude")), Some(&usage), Some(false)),
+        "Antigravity lists no Gemini model to say hi to (Gemini's weekly quota has 0.4% left)"
+    );
+    assert_eq!(
+        error((Some("gemini"), None), Some(&usage), Some(true)),
+        "Antigravity lists no Claude model to say hi to (Claude's weekly quota has 100% left)"
+    );
+    assert_eq!(
+        error((None, None), Some(&usage), None),
+        "Antigravity lists no Gemini or Claude model to say hi to \
+         (Gemini's weekly quota has 0.4% left, Claude's weekly quota has 100% left)"
+    );
+    assert_eq!(
+        error((None, None), None, Some(false)),
+        "Antigravity lists no Gemini model to say hi to"
+    );
+}
+
 #[tokio::test]
 async fn a_hi_starts_each_idle_five_hour_window() {
     let h = harness(true).await;
