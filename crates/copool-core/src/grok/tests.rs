@@ -895,16 +895,24 @@ fn grok_usage(version: &str) -> Value {
     }
 }
 /// A Sub2api admin API with Grok accounts, recording request paths: one
-/// usable, one whose sign-in expired, and an API-key account and an OpenAI
+/// with usage, one without a reading, and an API-key account and an OpenAI
 /// account the pool must not show. It reports `version`.
 async fn sub2api_server(
     requests: Arc<Mutex<Vec<String>>>,
     version: Arc<Mutex<&'static str>>,
 ) -> String {
+    sub2api_server_with_expiry(requests, version, Arc::new(Mutex::new(false))).await
+}
+async fn sub2api_server_with_expiry(
+    requests: Arc<Mutex<Vec<String>>>,
+    version: Arc<Mutex<&'static str>>,
+    expired: Arc<Mutex<bool>>,
+) -> String {
     use axum::{extract::Request, response::IntoResponse, routing::any, Json, Router};
     let router = Router::new().fallback(any(move |request: Request| {
         let requests = requests.clone();
         let version = *version.lock().unwrap();
+        let expired = *expired.lock().unwrap();
         async move {
             let uri = request.uri().path_and_query().unwrap().to_string();
             requests.lock().unwrap().push(uri.clone());
@@ -923,8 +931,12 @@ async fn sub2api_server(
                     {"id": 10, "name": "codex@example.com", "platform": "openai", "type": "oauth", "status": "active"}
                 ], "pages": 1})
             } else if uri == "/api/v1/admin/accounts/8/usage" {
-                json!({"needs_reauth": true, "error_code": "unauthenticated", "subscription_tier": "x_premium_plus",
-                       "grok_billing": {"status_code": 401}})
+                if expired {
+                    json!({"needs_reauth": true, "error_code": "unauthenticated", "subscription_tier": "x_premium_plus",
+                           "grok_billing": {"status_code": 401}})
+                } else {
+                    json!({"error_code": "quota_unknown", "subscription_tier": "x_premium_plus"})
+                }
             } else {
                 assert_eq!(uri, "/api/v1/admin/accounts/7/usage");
                 grok_usage(version)
@@ -1007,7 +1019,8 @@ async fn sub2api_grok_cards_show_the_weekly_usage_of_old_and_new_releases() {
     let h = harness(true).await;
     let requests = Arc::new(Mutex::new(Vec::new()));
     let version = Arc::new(Mutex::new("0.2.24"));
-    let base = sub2api_server(requests.clone(), version.clone()).await;
+    let expired = Arc::new(Mutex::new(false));
+    let base = sub2api_server_with_expiry(requests.clone(), version.clone(), expired.clone()).await;
     let id = grok_provider(&h, &base).await;
     let reset = chrono::DateTime::parse_from_rfc3339("2099-01-08T00:00:00Z")
         .unwrap()
@@ -1021,10 +1034,7 @@ async fn sub2api_grok_cards_show_the_weekly_usage_of_old_and_new_releases() {
             .iter()
             .find(|c| c.email.as_deref() == Some("lapsed@example.com"))
             .unwrap();
-        assert_eq!(
-            lapsed.usage_error.as_deref(),
-            Some("The account must sign in to Sub2api again")
-        );
+        assert!(lapsed.usage_error.is_none());
         assert_eq!(lapsed.plan_type.as_deref(), Some("x premium plus"));
         let card = cards
             .iter()
@@ -1050,6 +1060,29 @@ async fn sub2api_grok_cards_show_the_weekly_usage_of_old_and_new_releases() {
         assert_eq!(usage.plan_type.as_deref(), Some("SuperGrok"));
         assert_eq!(card.outdated_sub2api_version, None, "{release}");
     }
+    // A failure on the second account does not commit the first's new quota.
+    let before = h.app.grok_load().unwrap().providers[0]
+        .cached_accounts
+        .clone();
+    *version.lock().unwrap() = "0.2.24";
+    *expired.lock().unwrap() = true;
+    let error = h
+        .app
+        .refresh_provider(Pool::Grok, &id, false)
+        .await
+        .unwrap_err();
+    assert_eq!(error, "The account must sign in to Sub2api again");
+    let mut after = h.app.grok_load().unwrap().providers[0]
+        .cached_accounts
+        .clone();
+    for account in &mut after {
+        assert_eq!(account.usage_error.as_deref(), Some(error.as_str()));
+        account.usage_error = None;
+    }
+    assert_eq!(
+        serde_json::to_value(after).unwrap(),
+        serde_json::to_value(before).unwrap()
+    );
     // Usage is read without probing a model, which would spend quota.
     assert!(requests
         .lock()

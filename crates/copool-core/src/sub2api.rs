@@ -12,10 +12,6 @@ use std::{
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
-/// How long a login without `expires_in` is reused.
-const DEFAULT_TOKEN_LIFETIME: Duration = Duration::from_secs(15 * 60);
-/// Logs in again this long before a token expires.
-const TOKEN_EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 /// Administrator tokens by admin API root, login and route, so each refresh
 /// round reuses one login instead of signing in again.
 static ADMIN_TOKENS: LazyLock<Mutex<HashMap<TokenKey, CachedToken>>> =
@@ -30,7 +26,8 @@ struct TokenKey {
 struct CachedToken {
     password: String,
     token: String,
-    expires: Instant,
+    /// Without a reported lifetime, reuse it until the server says expired.
+    expires: Option<Instant>,
 }
 pub const PROVIDER_NOT_FOUND: &str =
     "The provider was not found in Codex config or Sub2api settings.";
@@ -141,16 +138,19 @@ async fn payload(response: reqwest::Response) -> Result<Value, String> {
             .and_then(Value::as_i64)
             .is_some_and(|code| code != 0)
     {
-        return Err(value
-            .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("Sub2api request failed: {status}")));
+        return Err(response_error(status, &value));
     }
     value
         .get("data")
         .cloned()
         .ok_or_else(|| "Sub2api response is missing data".into())
+}
+fn response_error(status: reqwest::StatusCode, value: &Value) -> String {
+    value
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Sub2api request failed: {status}"))
 }
 impl Connection {
     fn client(&self) -> Result<reqwest::Client, String> {
@@ -162,7 +162,9 @@ impl Connection {
             },
         )
     }
-    /// The pool's OAuth accounts, with their usage.
+    /// The pool's OAuth accounts, with their usage. A failed list or quota
+    /// request rejects the whole reading, so the caller keeps its last
+    /// successful accounts rather than adopting a partial list.
     pub async fn fetch_accounts(
         &self,
         pool: Pool,
@@ -189,7 +191,10 @@ impl Connection {
         let key = self.token_key();
         if let Ok(tokens) = ADMIN_TOKENS.lock() {
             if let Some(cached) = tokens.get(&key).filter(|cached| {
-                cached.password == self.configuration.password && cached.expires > Instant::now()
+                cached.password == self.configuration.password
+                    && cached
+                        .expires
+                        .is_none_or(|expires| expires > Instant::now())
             }) {
                 return Ok(cached.token.clone());
             }
@@ -202,19 +207,17 @@ impl Connection {
             .ok_or_else(|| {
                 "The Sub2api login response did not include an administrator token.".to_owned()
             })?;
-        let lifetime = login
+        let expires = login
             .get("expires_in")
             .and_then(Value::as_u64)
-            .map(Duration::from_secs)
-            .unwrap_or(DEFAULT_TOKEN_LIFETIME)
-            .saturating_sub(TOKEN_EXPIRY_MARGIN);
+            .and_then(|seconds| Instant::now().checked_add(Duration::from_secs(seconds)));
         if let Ok(mut tokens) = ADMIN_TOKENS.lock() {
             tokens.insert(
                 key,
                 CachedToken {
                     password: self.configuration.password.clone(),
                     token: token.clone(),
-                    expires: Instant::now() + lifetime,
+                    expires,
                 },
             );
         }
@@ -274,26 +277,45 @@ impl Connection {
         )
         .await
     }
-    /// An administrator's request, sent again with a new login once should
-    /// the server refuse the cached token.
+    /// An administrator's request, retried once only when Sub2api explicitly
+    /// reports its administrator token expired, never for an upstream 401.
     async fn admin(
         &self,
         request: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, String> {
         let client = self.client()?;
-        let mut token = self.admin_token(&client).await?;
+        self.admin_with_client(&client, request).await
+    }
+    /// A refresh reuses one HTTP client across its list and quota requests.
+    async fn admin_with_client(
+        &self,
+        client: &reqwest::Client,
+        request: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, String> {
+        let mut token = self.admin_token(client).await?;
         let mut retried = false;
         loop {
-            let response = request(&client)
+            let response = request(client)
                 .bearer_auth(&token)
                 .send()
                 .await
                 .map_err(|e| usage::format_reqwest_error(&e))?;
-            if response.status() != reqwest::StatusCode::UNAUTHORIZED || retried {
+            let status = response.status();
+            if status != reqwest::StatusCode::UNAUTHORIZED {
                 return Ok(response);
             }
+            let value: Value = response
+                .json()
+                .await
+                .map_err(|e| usage::format_reqwest_error(&e))?;
+            // Sub2api's admin auth middleware uses this top-level code.
+            // Neither INVALID_TOKEN/TOKEN_REVOKED nor an upstream's nested
+            // error.code = token_expired means this login has expired.
+            if value["code"].as_str() != Some("TOKEN_EXPIRED") || retried {
+                return Err(response_error(status, &value));
+            }
             self.forget_token(&token);
-            token = self.admin_token(&client).await?;
+            token = self.admin_token(client).await?;
             retried = true;
         }
     }
@@ -312,8 +334,6 @@ impl Connection {
         now: i64,
     ) -> Result<Vec<Account>, String> {
         let client = self.client()?;
-        let mut token = self.admin_token(&client).await?;
-        let mut retried = false;
         let mut items = Vec::new();
         let mut page = 1usize;
         loop {
@@ -327,20 +347,13 @@ impl Connection {
                 ("sort_by", "name".into()),
                 ("sort_order", "asc".into()),
             ];
-            let response = client
-                .get(format!("{}/admin/accounts", self.admin_base))
-                .bearer_auth(&token)
-                .query(&query)
-                .send()
-                .await
-                .map_err(|e| usage::format_reqwest_error(&e))?;
-            // A cached token the server no longer accepts gets one fresh login.
-            if response.status() == reqwest::StatusCode::UNAUTHORIZED && !retried {
-                self.forget_token(&token);
-                token = self.admin_token(&client).await?;
-                retried = true;
-                continue;
-            }
+            let response = self
+                .admin_with_client(&client, |client| {
+                    client
+                        .get(format!("{}/admin/accounts", self.admin_base))
+                        .query(&query)
+                })
+                .await?;
             let data = payload(response).await?;
             items.extend(
                 data.get("items")
@@ -407,75 +420,46 @@ impl Connection {
                 }
             };
             let ask = || async {
-                let response = client
-                    .get(&quota_url)
-                    .bearer_auth(&token)
-                    .send()
-                    .await
-                    .map_err(|e| usage::format_reqwest_error(&e))?;
+                let response = self
+                    .admin_with_client(&client, |client| client.get(&quota_url))
+                    .await?;
                 payload(response).await
             };
-            let quota = ask().await;
-            match quota {
-                Ok(value) if pool != Pool::Codex => {
-                    let usage = match pool {
-                        Pool::Claude => crate::claude::sub2api_usage(&value, now),
-                        Pool::Grok => crate::grok::sub2api_usage(&value, now),
-                        _ => crate::antigravity::sub2api_usage(&value, now),
-                    };
-                    match usage {
-                        Ok(mut usage) => {
-                            usage.plan_type = usage.plan_type.or(account.plan_type);
-                            account.plan_type = usage.plan_type.clone();
-                            account.usage = Some(usage);
-                            account.usage_error = None;
-                        }
-                        Err(e) => {
-                            account.plan_type = reported_plan(pool, &value).or(account.plan_type);
-                            account.usage_error = Some(e);
-                        }
-                    }
+            let value = ask().await?;
+            let mut usage = if pool == Pool::Codex {
+                if let Some(email) = value["email"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    account.email = Some(email.to_owned());
                 }
-                Ok(value) => {
-                    if let Some(email) = value["email"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        account.email = Some(email.to_owned());
-                    }
-                    account.account_id = value["account_id"].as_str().map(str::to_owned);
-                    // Sub2api asks ChatGPT on every quota request: an idle
-                    // Plus window's placeholder is confirmed as the pool's
-                    // own accounts' is, each reading as of its answer.
-                    let first = usage::parse_payload(value, now_unix_seconds());
-                    let confirm = || async {
-                        usage::parse_payload(ask().await.ok()?, now_unix_seconds()).ok()
-                    };
-                    let confirmed = match first {
-                        Ok(first) => Ok(usage::confirm_idle_window(first, confirm).await),
-                        Err(e) => Err(e),
-                    };
-                    match confirmed.map(|usage| UsageSnapshot {
-                        fetched_at: now,
-                        ..usage
-                    }) {
-                        Ok(usage) => {
-                            account.plan_type = usage.plan_type.clone();
-                            account.usage = Some(usage);
-                            account.usage_error = None;
-                        }
-                        Err(e) => account.usage_error = Some(e),
-                    }
+                account.account_id = value["account_id"].as_str().map(str::to_owned);
+                // An idle Plus window's optional confirmation keeps the first
+                // valid reading if confirmation is unavailable, as in the pool.
+                let first = usage::parse_payload(value, now_unix_seconds())?;
+                let confirm =
+                    || async { usage::parse_payload(ask().await.ok()?, now_unix_seconds()).ok() };
+                UsageSnapshot {
+                    fetched_at: now,
+                    ..usage::confirm_idle_window(first, confirm).await
                 }
-                Err(e) => account.usage_error = Some(e),
-            }
-            account.keep_last(self.cached_account(id));
+            } else {
+                match pool {
+                    Pool::Claude => crate::claude::sub2api_usage(&value, now),
+                    Pool::Grok => crate::grok::sub2api_usage(&value, now),
+                    _ => crate::antigravity::sub2api_usage(&value, now),
+                }?
+            };
+            usage.plan_type = usage.plan_type.or(account.plan_type);
+            account.plan_type = usage.plan_type.clone();
+            account.usage = Some(usage);
+            account.usage_error = None;
             accounts.push(account);
         }
         // Without a version, each account keeps the one last seen.
         if let Some(since) = weekly_since(pool) {
-            let version = self.version(&client, &token).await;
+            let version = self.version(&client).await;
             for account in &mut accounts {
                 account.outdated_version = match &version {
                     Some(v) => Some(v.clone()).filter(|v| predates(v, since)),
@@ -488,11 +472,11 @@ impl Connection {
         Ok(accounts)
     }
     /// Sub2api's version; none when it does not say.
-    async fn version(&self, client: &reqwest::Client, token: &str) -> Option<String> {
-        let response = client
-            .get(format!("{}/admin/system/version", self.admin_base))
-            .bearer_auth(token)
-            .send()
+    async fn version(&self, client: &reqwest::Client) -> Option<String> {
+        let response = self
+            .admin_with_client(client, |client| {
+                client.get(format!("{}/admin/system/version", self.admin_base))
+            })
             .await
             .ok()?;
         let data = payload(response).await.ok()?;
@@ -575,7 +559,15 @@ mod tests {
                         }
                         json!({"items": items, "pages": 1})
                     } else {
-                        json!({"seven_day": {"utilization": 34, "resets_at": null}})
+                        match pool {
+                            Pool::Codex => json!({"plan_type": "pro", "rate_limit": {
+                                "primary_window": {"used_percent": 34, "limit_window_seconds": 18000}
+                            }}),
+                            Pool::Antigravity => json!({"antigravity_quota_groups": [
+                                {"key": "gemini", "windows": [{"window": "5h", "utilization": 34}]}
+                            ]}),
+                            _ => json!({"seven_day": {"utilization": 34, "resets_at": null}}),
+                        }
                     };
                     Json(json!({"code": 0, "data": data}))
                 }
@@ -692,7 +684,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rounds_reuse_one_login_until_the_server_rejects_it_or_the_password_changes() {
+    async fn rounds_reuse_one_login_until_it_expires_or_the_password_changes() {
         use axum::{extract::Request, http::StatusCode, response::IntoResponse, routing::any};
         use std::sync::{Arc, Mutex};
         // Each login issues the next token; the server accepts only the newest one.
@@ -719,7 +711,13 @@ mod tests {
                     .and_then(|v| v.to_str().ok())
                     != Some(current.as_str())
                 {
-                    return StatusCode::UNAUTHORIZED.into_response();
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(serde_json::json!({
+                            "code": "TOKEN_EXPIRED", "message": "Token has expired"
+                        })),
+                    )
+                        .into_response();
                 }
                 axum::Json(serde_json::json!({"code":0,"data":{"items":[],"pages":1}}))
                     .into_response()
@@ -756,7 +754,7 @@ mod tests {
         rounds("one").await;
         rounds("one").await;
         assert_eq!(*logins.lock().unwrap(), 1);
-        // Another login elsewhere invalidates the cached token: one retry with a new login.
+        // The server reports the cached token expired: one retry with a new login.
         *issued.lock().unwrap() += 1;
         rounds("one").await;
         assert_eq!(*logins.lock().unwrap(), 2);

@@ -345,12 +345,14 @@ async fn testFailedSub2APIQuotaKeepsLastKnownAccount() {
             }]
         }))
         .await;
-    let connection = codex.connection(&id).unwrap();
-    let accounts = connection
-        .fetch_accounts(crate::Pool::Codex, None, 1787431578)
+    let error = codex
+        .app
+        .refresh_provider(Pool::Codex, &id, false)
         .await
-        .unwrap();
-    let a = &accounts[0];
+        .unwrap_err();
+    assert_eq!(error, "upstream timeout");
+    let providers = crate::codex::codex_providers(&codex.app.paths).unwrap();
+    let a = &providers[0].cached_accounts[0];
     assert_eq!(a.display_email(), "you@example.com");
     assert_eq!(a.account_id.as_deref(), Some("acct-10"));
     assert_eq!(a.plan_type.as_deref(), Some("plus"));

@@ -592,6 +592,233 @@ async fn testSmartSwitchIncludesSub2APIProviderCandidate() {
 }
 
 #[tokio::test]
+async fn sub2api_quota_relogs_in_once_and_keeps_the_new_admin_session() {
+    use axum::http::StatusCode;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    let (_dir, app, _) = fixture();
+    let logins = Arc::new(AtomicUsize::new(0));
+    let issued = logins.clone();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let asked = attempts.clone();
+    let server = serve(move |r| {
+        let data = match r.path.as_str() {
+            "/api/v1/auth/login" => {
+                let token = issued.fetch_add(1, SeqCst) + 1;
+                // Even within a minute of expiry, the new token stays cached.
+                json!({"access_token": format!("admin-{token}"), "expires_in": 30})
+            }
+            "/api/v1/admin/accounts" => json!({"pages": 1, "items": [
+                {"id": 42, "platform": "openai", "type": "oauth", "status": "active"},
+                {"id": 43, "platform": "openai", "type": "oauth", "status": "active"}
+            ]}),
+            path if path.ends_with("/quota") => {
+                asked.fetch_add(1, SeqCst);
+                if r.headers.get("authorization").unwrap() == "Bearer admin-1" {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        json!({"code": "TOKEN_EXPIRED", "message": "Token has expired"})
+                            .to_string(),
+                    );
+                }
+                assert_eq!(r.headers.get("authorization").unwrap(), "Bearer admin-2");
+                json!({"plan_type": "pro", "rate_limit": {"primary_window": {
+                    "used_percent": 20, "limit_window_seconds": 18000
+                }}})
+            }
+            path => panic!("Unexpected request: {path}"),
+        };
+        (StatusCode::OK, json!({"code": 0, "data": data}).to_string())
+    })
+    .await;
+    config(&app, &[("my", &server.base)], "openai");
+    let p = save(&app, provider("my")).await;
+    for sync in [true, false] {
+        assert_eq!(
+            app.refresh_provider(Pool::Codex, &p.id, sync)
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(logins.load(SeqCst), 2);
+        assert!(named(&app, "my")
+            .cached_accounts
+            .iter()
+            .all(|a| a.usage_error.is_none()));
+    }
+    assert_eq!(attempts.load(SeqCst), 5);
+}
+
+#[tokio::test]
+async fn sub2api_failed_quota_never_adds_or_removes_cards_and_recovers() {
+    use axum::http::StatusCode;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    let (_dir, app, secrets) = fixture();
+    let phase = Arc::new(AtomicUsize::new(0));
+    let current = phase.clone();
+    let logins = Arc::new(AtomicUsize::new(0));
+    let issued = logins.clone();
+    let server = serve(move |r| {
+        let phase = current.load(SeqCst);
+        let data = match r.path.as_str() {
+            "/api/v1/auth/login" => {
+                issued.fetch_add(1, SeqCst);
+                json!({"access_token": "admin", "expires_in": 3600})
+            }
+            "/api/v1/admin/accounts" => {
+                if phase == 1 {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        json!({"message": "list unavailable"}).to_string(),
+                    );
+                }
+                let ids = match phase {
+                    0 => vec![42, 43],
+                    6 => vec![],
+                    _ => vec![42, 44],
+                };
+                json!({"pages": 1, "items": ids.into_iter().map(|id| json!({
+                    "id": id, "name": format!("a{id}"), "platform": "openai",
+                    "type": "oauth", "status": "active", "schedulable": true
+                })).collect::<Vec<_>>()})
+            }
+            path if path.ends_with("/quota") => {
+                if path.ends_with("/44/quota") {
+                    match phase {
+                        2 => {
+                            return (
+                                StatusCode::OK,
+                                json!({"code": 500,
+                            "message": "upstream returned 401: token_expired"})
+                                .to_string(),
+                            )
+                        }
+                        3 => {
+                            return (
+                                StatusCode::OK,
+                                json!({"code": 0, "data": {"rate_limit": []}}).to_string(),
+                            )
+                        }
+                        4 => {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                json!({"message": "admin expired"}).to_string(),
+                            )
+                        }
+                        7..=10 => {
+                            let body = match phase {
+                                7 => json!({"code": "TOKEN_EXPIRED", "message": "Token has expired"}),
+                                8 => json!({"error": {"code": "token_expired", "message": "Your authentication token has expired"}}),
+                                9 => json!({"code": "INVALID_TOKEN", "message": "Invalid token"}),
+                                _ => json!({"code": "TOKEN_REVOKED", "message": "Token has been revoked"}),
+                            };
+                            return (StatusCode::UNAUTHORIZED, body.to_string());
+                        }
+                        11 => return (StatusCode::FORBIDDEN, json!({"code": "FORBIDDEN", "message": "Admin access required"}).to_string()),
+                        _ => {}
+                    }
+                }
+                json!({"plan_type": "pro", "rate_limit": {"primary_window": {
+                    "used_percent": if phase == 0 {20} else {60}, "limit_window_seconds": 18000
+                }}})
+            }
+            path => panic!("Unexpected request: {path}"),
+        };
+        (StatusCode::OK, json!({"code": 0, "data": data}).to_string())
+    })
+    .await;
+    config(&app, &[("my", &server.base)], "openai");
+    let p = save(&app, provider("my")).await;
+    // A failed first import must not leave its earlier successful account.
+    phase.store(2, SeqCst);
+    assert!(app
+        .refresh_provider(Pool::Codex, &p.id, true)
+        .await
+        .is_err());
+    assert!(named(&app, "my").cached_accounts.is_empty());
+    assert!(named(&app, "my").imported_account_ids.is_empty());
+    phase.store(0, SeqCst);
+    app.refresh_provider(Pool::Codex, &p.id, true)
+        .await
+        .unwrap();
+    let baseline = named(&app, "my");
+
+    // Even a sync must not replace a complete cache with a partial reading:
+    // 42's new quota, the disappearance of 43, and discovery of 44 all wait.
+    for sync in [false, true] {
+        for failed_phase in [1, 2, 3, 4, 7, 8, 9, 10, 11] {
+            phase.store(failed_phase, SeqCst);
+            let before_logins = logins.load(SeqCst);
+            let error = app
+                .refresh_provider(Pool::Codex, &p.id, sync)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                logins.load(SeqCst) - before_logins,
+                usize::from(failed_phase == 7),
+                "Only a confirmed admin expiry may log in again (phase {failed_phase})"
+            );
+            let after = named(&app, "my");
+            assert_eq!(after.imported_account_ids, baseline.imported_account_ids);
+            let mut accounts = after.cached_accounts;
+            for a in &mut accounts {
+                assert_eq!(a.usage_error.as_deref(), Some(error.as_str()));
+                a.usage_error = None;
+            }
+            assert_eq!(
+                serde_json::to_value(accounts).unwrap(),
+                serde_json::to_value(&baseline.cached_accounts).unwrap()
+            );
+            assert_eq!(app.accounts(Pool::Codex).await.unwrap().len(), 2);
+        }
+    }
+    // The same last successful cards and quotas survive reopening the app.
+    let paths = app.paths.clone();
+    drop(app);
+    let app = Application::open_with_secrets(paths, secrets).unwrap();
+    assert_eq!(
+        named(&app, "my")
+            .cached_accounts
+            .iter()
+            .map(|a| a.id)
+            .collect::<Vec<_>>(),
+        [42, 43]
+    );
+
+    phase.store(5, SeqCst);
+    app.refresh_provider(Pool::Codex, &p.id, false)
+        .await
+        .unwrap();
+    let recovered = named(&app, "my");
+    assert_eq!(
+        recovered
+            .cached_accounts
+            .iter()
+            .map(|a| a.id)
+            .collect::<Vec<_>>(),
+        [42, 44]
+    );
+    assert!(recovered
+        .cached_accounts
+        .iter()
+        .all(|a| a.usage_error.is_none()
+            && a.usage
+                .as_ref()
+                .unwrap()
+                .five_hour
+                .as_ref()
+                .unwrap()
+                .used_percent
+                == 60.));
+    phase.store(6, SeqCst);
+    app.refresh_provider(Pool::Codex, &p.id, false)
+        .await
+        .unwrap();
+    assert!(app.accounts(Pool::Codex).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn sub2api_refresh_failure_marks_only_affected_cards_and_recovers() {
     let (_dir, app, secrets) = fixture();
     let server = upstream(Arc::new(Mutex::new(vec![42, 43])), Default::default()).await;

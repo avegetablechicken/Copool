@@ -1,5 +1,7 @@
 # Rust 跨平台版本
 
+2026-12-01（Sub2api 刷新失败保留完整缓存）：参照 OpenQuota 的失败快照策略，四个池的 Sub2api 列表请求或任一所请求账号的额度请求／解析失败时，整轮返回错误，保留上次成功的账号列表、身份、套餐及额度，仅记录本轮错误；不提交此前已查成功的部分，不新增查询失败的账号，也不移除本轮未列出的旧账号。首次同步失败不留下部分账号，普通刷新与显式同步遵守同一规则；单账号刷新仍只影响所请求账号。下一轮完整成功后正常增删账号并清除错误，成功的空列表仍清空卡片。列表、额度及版本请求共用管理会话重试和同轮 HTTP 客户端；只有 HTTP 401 且顶层 `code` 为 `TOKEN_EXPIRED` 才重新登录并重试一次，符合 Sub2api `admin_auth.go` 的管理员 JWT 过期响应。普通 401、`INVALID_TOKEN`、`TOKEN_REVOKED`、403 和上游嵌套的 `token_expired` 不触发管理员重登。按服务器 `expires_in` 的实际有效期复用登录，不提前 60 秒重登；未给有效期时等服务器明确报告过期。版本查询失败仍保留已知版本，Codex 空闲窗口的可选二次确认失败仍保留第一次有效读数。回归测试使用临时目录与本地模拟服务，覆盖失败不增删账号、不写入部分额度、首次同步失败、重启保留、成功恢复及两类 Token 错误的重试边界；macOS 上 `cargo test -p copool-core --locked` 817 项通过、2 项忽略，格式及 diff 检查通过。未连接真实上游，未在 Windows/Linux 实机验证，未打包或安装。
+
 2026-12-01（Add 菜单的提供方图标）：设置页 Add 下拉菜单的 Sub2API 和 CLIProxyAPI 项目前显示与设置条目相同的图标及配色；Sub2API 二级菜单保留各应用图标。两处共用 `provider-header.js` 的图标创建函数和 CSS。UI 语法、菜单图标冒烟检查和前端 271 项测试通过，临时 CRLF 副本同样通过；尚未在桌面应用内验收，Windows/Linux 未实机验证。
 
 2026-12-01（提供方图标改用 OpenQuota）：设置页 Sub2api／CLIProxyAPI 图标直接复用 `../OpenQuota/src/assets/provider-icons/` 的透明线条 SVG，按 OpenQuota 的青色／棕色以 CSS mask 绘制，移除此前的深色背景 Sub2api 图标和 CLIProxyAPI JPG；明暗主题均不带固定底色。标题右侧的应用图标位置不变。两份 SVG 与 OpenQuota 原文件逐字节一致，来源和 MIT 许可证随资源保留。macOS 上 UI 语法检查、前端 271 项测试及临时 CRLF 副本的 271 项测试通过；尚未在桌面应用内验收，Windows/Linux 未实机验证。
