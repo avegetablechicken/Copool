@@ -359,7 +359,13 @@ async fn quota(
     now: i64,
 ) -> std::result::Result<Option<UsageSnapshot>, Failure> {
     let (status, body) = network
-        .cloud(path, token, empty(), &agent(), proxy)
+        .cloud(
+            path,
+            token,
+            empty(),
+            &crate::proxy_service::antigravity::cli_agent(),
+            proxy,
+        )
         .await
         .map_err(Failure::Other)?;
     match status {

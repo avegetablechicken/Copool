@@ -318,17 +318,15 @@ fn go_platform() -> (&'static str, &'static str) {
     (os, arch)
 }
 
-/// Antigravity's agent, `antigravity/<version> <os>/<arch>` with Go's names
-/// of the system. Cloud Code answers by it: `loadCodeAssist` refuses other
-/// clients (`agy`'s included) and reports no plan, and the quota summary
-/// leaves out the Gemini pool for a client without a version or one before
-/// 2.6, so that a Google AI Pro account would show only its Claude pool.
+/// Antigravity's desktop agent, with Go's platform names. `loadCodeAssist`
+/// needs this client to report the plan. Quota summaries use `cli_agent`:
+/// the desktop client can omit Gemini even with a version (2026-12-01).
 pub(crate) fn agent() -> String {
     let (os, arch) = go_platform();
     format!("antigravity/{CLIENT_VERSION} {os}/{arch}")
 }
 
-/// Antigravity CLI's agent for Cloud Code model catalog and generation proxy
+/// Antigravity CLI's agent for Cloud Code quota, model catalog and generation
 /// calls, matching `agy` 1.5.12's `codeassistclient.userAgent` format.
 pub(crate) fn cli_agent() -> String {
     let (os, arch) = go_platform();

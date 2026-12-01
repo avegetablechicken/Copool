@@ -79,6 +79,8 @@ struct Fake {
     unanswered: Mutex<Option<&'static str>>,
     /// Remaining fraction of the Gemini five-hour pool.
     remaining: Mutex<f64>,
+    /// The Gemini weekly quota, when a test overrides the usual 90% left.
+    weekly_remaining: Mutex<Option<f64>>,
     /// The summary reports only the third-party pool, the Gemini models
     /// their quota one by one, as for a client Cloud Code does not show the
     /// Gemini pool.
@@ -149,11 +151,12 @@ impl Network for Fake {
             ));
         }
         let remaining = *self.remaining.lock().unwrap();
+        let weekly_remaining = self.weekly_remaining.lock().unwrap().unwrap_or(0.9);
         let per_model = self
             .per_model_gemini
             .load(std::sync::atomic::Ordering::Relaxed);
         let assist_down = self.assist_down.load(std::sync::atomic::Ordering::Relaxed);
-        let versioned = agent.starts_with("antigravity/");
+        let quota_client = agent == crate::proxy_service::antigravity::cli_agent();
         let agent = agent.to_owned();
         Box::pin(async move {
             if token.starts_with("expired") {
@@ -180,9 +183,9 @@ impl Network for Fake {
                             "quotaInfo": {"remainingFraction": 0.1, "resetTime": "2026-11-20T22:59:41Z"}}
                     }}),
                 ),
-                // As Cloud Code answers: the Gemini pool only to a client
-                // naming its version.
-                api::QUOTA_SUMMARY_PATH if !versioned => (
+                // The desktop User-Agent omits Gemini even with a version;
+                // the CLI's reports both windows (observed 2026-12-01).
+                api::QUOTA_SUMMARY_PATH if !quota_client => (
                     200,
                     json!({"groups": [{"buckets": [
                         {"bucketId": "3p-5h", "remainingFraction": 0.5}
@@ -192,7 +195,7 @@ impl Network for Fake {
                     200,
                     json!({"groups": [
                         {"displayName": "Gemini Models", "buckets": [
-                            {"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.9},
+                            {"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": weekly_remaining},
                             {"bucketId": "gemini-5h", "window": "5h", "remainingFraction": remaining, "resetTime": "2026-07-12T10:00:00Z"}
                         ]},
                         {"displayName": "Claude and GPT models", "buckets": [
@@ -455,7 +458,7 @@ async fn an_imported_login_waits_then_shows_its_quota_name_and_plan() {
             format!(
                 "{} access-alice {} socks5://127.0.0.1:7",
                 api::QUOTA_SUMMARY_PATH,
-                api::agent()
+                crate::proxy_service::antigravity::cli_agent()
             ),
             "identity access-alice".into(),
             format!(
@@ -975,6 +978,46 @@ async fn the_empty_pool_has_no_proxy_candidates_or_providers() {
     assert!(h.app.accounts(Pool::Claude).await.unwrap().is_empty());
     h.app.delete_account(Pool::Antigravity, &id).await.unwrap();
     assert!(cards(&h.app).await.is_empty());
+}
+
+#[tokio::test]
+async fn quota_uses_the_cli_client_to_read_geminis_session_and_week_separately() {
+    let fake = Fake::default();
+    *fake.remaining.lock().unwrap() = 1.0;
+    *fake.weekly_remaining.lock().unwrap() = Some(0.0036084666);
+    // The same endpoint and token, with the desktop client, omit Gemini.
+    let (_, body) = fake
+        .cloud(
+            api::QUOTA_SUMMARY_PATH,
+            "access",
+            json!({}),
+            &api::agent(),
+            "",
+        )
+        .await
+        .unwrap();
+    let desktop = crate::antigravity_cloud::quota_summary(&body, 1_796_094_000).unwrap();
+    assert!(desktop.five_hour.is_none() && desktop.one_week.is_none());
+    fake.calls.lock().unwrap().clear();
+
+    let usage = fetch_usage(&fake, "access", "", 1_796_094_000)
+        .await
+        .unwrap_or_else(|_| panic!("quota request failed"));
+    let session = usage.five_hour.unwrap();
+    let weekly = usage.one_week.unwrap();
+    assert_eq!(
+        (session.used_percent, session.window_seconds),
+        (0.0, 18_000)
+    );
+    assert_eq!(
+        (weekly.used_percent, weekly.window_seconds),
+        (99.6392, 604_800)
+    );
+    assert_eq!(usage.third_party_five_hour.unwrap().used_percent, 50.0);
+    // No per-model fallback: the summary identifies both periods itself.
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].starts_with(api::QUOTA_SUMMARY_PATH));
 }
 
 #[tokio::test]
