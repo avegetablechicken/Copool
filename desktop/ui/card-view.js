@@ -282,11 +282,12 @@
       row(oneWeek, week, "one-week", weekly),
     ];
     if (thirdParty) return pair(windows.thirdPartyFiveHour, windows.thirdPartyOneWeek);
-    const shown = pair(windows.fiveHour, windows.oneWeek);
+    const session = pool !== "grok";
+    const shown = session ? pair(windows.fiveHour, windows.oneWeek) : [row(windows.oneWeek, week, "one-week", weekly)];
     if (MONTHLY_POOLS.includes(pool) && windows.oneMonth.available) {
       const month = row(windows.oneMonth, tr("accounts.window.one_month"), "one-month");
       if (!windows.oneWeek.available)
-        return windows.fiveHour.available ? [row(windows.fiveHour, five, "five-hour"), month] : [month];
+        return session && windows.fiveHour.available ? [row(windows.fiveHour, five, "five-hour"), month] : [month];
       shown.push(month);
     }
     if (pool === "claude" && windows.fableOneWeek.available)
@@ -304,7 +305,7 @@
     const monthly =
       MONTHLY_POOLS.includes(ctx.pool) && !windows.oneWeek.available && windows.oneMonth.available;
     return [
-      item(P.displayPercent(account.usage?.fiveHour, mode), "5h"),
+      ...(ctx.pool === "grok" ? [] : [item(P.displayPercent(account.usage?.fiveHour, mode), "5h")]),
       monthly
         ? item(P.displayPercent(account.usage?.oneMonth, mode), "1m")
         : item(P.displayPercent(account.usage?.oneWeek, mode), "1w"),

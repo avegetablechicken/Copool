@@ -230,7 +230,7 @@ test("Cards show their own windows, or their third-party pool's when switched to
   // model and the third party's, its own by default.
   for (const [pool, name] of [["codex", "Codex"], ["claude", "Claude"], ["grok", "Grok"]]) {
     const usage = { ...gemini, thirdPartyFiveHour: w(50, 18000) };
-    assert.deepEqual(rows(view(pool, usage)), own);
+    assert.deepEqual(rows(view(pool, usage)), pool === "grok" ? [["one-week", true]] : own);
     assert.deepEqual(view(pool, usage).models, { shown: name, other: "Claude", thirdParty: false });
     assert.equal(view(pool, gemini).models, null);
   }
@@ -249,7 +249,11 @@ test("Cards show their own windows, or their third-party pool's when switched to
   assert.deepEqual(rows(view("claude", { ...gemini, oneMonth: w(40, 2592000) })), own);
   // A Grok allowance lasting a month is its only window.
   assert.deepEqual(rows(view("grok", { oneMonth: w(40, 2592000) })), [["one-month", true]]);
-  assert.deepEqual(rows(view("grok", { oneWeek: w(7, 604800) })), [["five-hour", false], ["one-week", true]]);
+  assert.deepEqual(rows(view("grok", { oneWeek: w(7, 604800) })), [["one-week", true]]);
+  assert.deepEqual(rows(view("grok", null)), [["one-week", false]]);
+  assert.deepEqual(view("grok", { oneWeek: w(7, 604800) }).compact, [{ label: "1w", text: "7%" }]);
+  assert.deepEqual(view("grok", { oneMonth: w(40, 2592000) }).compact, [{ label: "1m", text: "40%" }]);
+  assert.deepEqual(view("grok", null).compact, [{ label: "1w", text: "--" }]);
   // A card without usage keeps both rows, without data, and no switch.
   assert.deepEqual(rows(view("antigravity", null)), [["five-hour", false], ["one-week", false]]);
   assert.equal(view("antigravity", null).models, null);
@@ -280,7 +284,7 @@ test("A weekly row of an outdated Sub2api names its version and the pool's upgra
   // A current Sub2api's rows carry none.
   assert.deepEqual(notices("antigravity", { id: "o", usage }), [null, null]);
   // Grok's weekly usage came with an earlier Sub2api release.
-  assert.deepEqual(notices("grok", { id: "g", usage: {}, outdatedSub2apiVersion: "0.1.150" })[1], [
+  assert.deepEqual(notices("grok", { id: "g", usage: {}, outdatedSub2apiVersion: "0.1.150" })[0], [
     "accounts.window.sub2api_weekly_unavailable_format 0.1.150",
     "accounts.window.sub2api_grok_weekly_upgrade",
   ]);

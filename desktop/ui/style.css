@@ -2377,7 +2377,7 @@ button.usage-reset:hover {
 .account-row {
   --card-fill: transparent;
   display: grid;
-  grid-template-columns: 6px minmax(0, 1fr) 52px 50px 50px 42px;
+  grid-template-columns: 6px minmax(0, 1fr) 52px repeat(var(--usage-columns, 2), 50px) 42px;
   align-items: center;
   gap: 8px;
   min-height: 26px;

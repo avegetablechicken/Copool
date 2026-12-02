@@ -1,5 +1,7 @@
 # Rust 跨平台版本
 
+2026-12-02（Grok 卡片移除 Session）：桌面 Grok 卡片不再显示 Session／5h 空占位，展开时显示周额度或所报告的月额度，折叠时也只显示对应的 1w／1m；无数据时保留周额度占位及旧版 Sub2api 升级提示。折叠行按实际额度项数布局。macOS 上 UI 语法检查、前端 271 项测试及临时 CRLF 副本的 271 项测试通过；未打包或在桌面应用内验收，Windows/Linux 未实机验证，macOS WidgetKit 小组件未改。
+
 2026-12-01（Antigravity Weekly 与 Say hi）：对照本机 `agy` 1.5.12 的函数表及 ARM64 反汇编，核对 `fetchRetrieveUserQuotaSummary`、`mapQuotaSummary` 与 `quotaStatus`；同一账号的真实只读请求确认，桌面客户端的模型列表没有 Gemini agent，CLI 客户端同时返回 Gemini agent 和明确的 Gemini weekly／5h 额度。Say hi 的模型查询及消息生成改用已有 CLI User-Agent，project／套餐发现仍用桌面标识；额度请求携带已知 project。Weekly 不再套用 Session 的滚动空闲判定，保留服务端重置时间；仅空闲五小时 Session 清掉占位时间。通用卡片显示、百分比格式和问候调度规则未改，因此 Session 继续显示“尚未开始”，Weekly 显示重置倒计时／精确时间。禁用桶及没有百分比的桶不显示为可用百分比额度。官方账号与 CLIProxyAPI 共用问候修复，官方账号、Sub2api 与独立 daemon 共用窗口解析修复。
 
 最终 macOS `python3 scripts/test_rust.py --offline` 通过：核心 820 项通过、2 项忽略，desktop 9 项、前端 271 项通过；格式、UI 语法及独立 daemon 检查通过（daemon 保留未使用代码警告）。问候客户端回归在旧代码上复现“没有 Gemini 模型”，修复后通过。真实账号只读查询模型和用量，未发送 hi、续期、导入或切换；未打包、安装或重启应用，Tauri 界面及 Windows/Linux 实机未验收。

@@ -278,6 +278,7 @@
       const controlsName = owner.group ? host.providerTitle(owner.group.accounts[0]) : view.full;
       if (host.collapsed) {
         const row = el("div", `account-row${view.row.current ? " current running" : ""}`);
+        row.style.setProperty("--usage-columns", view.compact.length);
         row.classList.toggle("can-reveal", view.row.canReveal);
         row.classList.toggle("revealed", view.row.revealed);
         setPlanAccent(row, view);
@@ -287,8 +288,7 @@
           el("span", view.row.dot ? "dot" : ""),
           name,
           view.plan ? el("span", "tag plan", view.plan) : el("span", "tag plan placeholder"),
-          compactUsage(view.compact[0]),
-          compactUsage(view.compact[1]),
+          ...view.compact.map(compactUsage),
           cardControls(view.actions, controlsName, owner),
         );
         if (!grouped) row.dataset.reorderHandle = "";
