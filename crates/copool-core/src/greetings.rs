@@ -70,15 +70,23 @@ impl GreetingSchedule {
         day: &str,
         time: &str,
     ) -> (Option<i64>, bool) {
-        // The earliest of its five-hour windows. An Antigravity window
-        // without a reset is idle now, each time it is: it reports none
-        // until a hi starts it, never the reset it last had.
+        if account
+            .usage
+            .as_ref()
+            .is_some_and(|u| greeting_pools(u, now).all(|(_, exhausted)| exhausted))
+        {
+            return (None, false);
+        }
+        // The earliest of its five-hour windows whose weekly/monthly quota is
+        // not full. An Antigravity window without a reset is idle now, each
+        // time it is: it reports none until a hi starts it, never the reset it
+        // last had.
         let idle = if pool == Pool::Antigravity { now } else { 0 };
-        let reset = account.usage.as_ref().map(|u| {
-            five_hour_windows(u)
-                .map(|w| w.and_then(|w| w.reset_at).unwrap_or(idle))
+        let reset = account.usage.as_ref().and_then(|u| {
+            greeting_pools(u, now)
+                .filter(|(_, exhausted)| !exhausted)
+                .map(|(five, _)| five.and_then(|w| w.reset_at).unwrap_or(idle))
                 .min()
-                .unwrap_or(idle)
         });
         let offset = account
             .usage
@@ -100,6 +108,41 @@ impl GreetingSchedule {
             .iter()
             .any(|t| t == time && self.last_times.get(t).is_none_or(|d| d != day))
     }
+}
+/// Whether a usage window is full and has not reached its reset yet.
+fn window_exhausted(window: &crate::models::UsageWindow, now: i64) -> bool {
+    if window.used_percent < 100.0 {
+        return false;
+    }
+    let offset = window.clock_offset_seconds.unwrap_or(0);
+    window
+        .reset_at
+        .is_none_or(|reset| reset > now.saturating_add(offset))
+}
+/// Each pool reported by the card: its five-hour window and whether any of its
+/// longer-period windows (weekly, or monthly when present) is full and has not
+/// reset yet.
+fn greeting_pools(
+    usage: &crate::models::UsageSnapshot,
+    now: i64,
+) -> impl Iterator<Item = (Option<&crate::models::UsageWindow>, bool)> {
+    let primary_exhausted = usage
+        .one_week
+        .as_ref()
+        .is_some_and(|w| window_exhausted(w, now))
+        || usage
+            .one_month
+            .as_ref()
+            .is_some_and(|w| window_exhausted(w, now));
+    std::iter::once((usage.five_hour.as_ref(), primary_exhausted)).chain(
+        usage.third_party_five_hour.as_ref().map(|five| {
+            let exhausted = usage
+                .third_party_one_week
+                .as_ref()
+                .is_some_and(|w| window_exhausted(w, now));
+            (Some(five), exhausted)
+        }),
+    )
 }
 /// A card's five-hour windows: its own, and Antigravity's third-party pool
 /// when reported.
@@ -416,6 +459,134 @@ mod tests {
         s.retry_after = 200;
         assert_eq!(
             s.due(Pool::Codex, &account, 102, "2026-01-01", "08:00"),
+            (None, false)
+        );
+    }
+    #[test]
+    fn skips_greetings_while_weekly_or_monthly_quota_is_full() {
+        let stored: crate::models::StoredAccount = serde_json::from_value(serde_json::json!({
+            "id":"test", "label":"test", "accountId":"test", "addedAt":0, "updatedAt":0, "authJson":{}
+        }))
+        .unwrap();
+        let mut account = stored.to_summary(None);
+        let schedule = GreetingSchedule {
+            auto: true,
+            times: vec!["07:00".into()],
+            ..Default::default()
+        };
+
+        // Weekly quota at 100% and not yet reset: skips both auto and timed.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "fiveHour": {"usedPercent": 0, "windowSeconds": 18000, "resetAt": 100},
+                "oneWeek": {"usedPercent": 100, "windowSeconds": 604800, "resetAt": 500},
+                "fetchedAt": 0
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            schedule.due(Pool::Claude, &account, 200, "2026-12-03", "07:00"),
+            (None, false)
+        );
+        // Once the weekly reset passes (or server clock offset crosses it), greetings resume.
+        assert_eq!(
+            schedule.due(Pool::Claude, &account, 500, "2026-12-03", "07:00"),
+            (Some(100), true)
+        );
+        account
+            .usage
+            .as_mut()
+            .unwrap()
+            .one_week
+            .as_mut()
+            .unwrap()
+            .clock_offset_seconds = Some(20);
+        assert_eq!(
+            schedule.due(Pool::Claude, &account, 480, "2026-12-03", "07:00"),
+            (Some(100), true)
+        );
+        // Full weekly quota without a reset timestamp also skips.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "fiveHour": {"usedPercent": 0, "windowSeconds": 18000, "resetAt": 100},
+                "oneWeek": {"usedPercent": 100, "windowSeconds": 604800},
+                "fetchedAt": 0
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            schedule.due(Pool::Claude, &account, 200, "2026-12-03", "07:00"),
+            (None, false)
+        );
+
+        // Monthly quota at 100% and not yet reset: skips both auto and timed, resumes at reset.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "fiveHour": {"usedPercent": 0, "windowSeconds": 18000, "resetAt": 100},
+                "oneMonth": {"usedPercent": 100, "windowSeconds": 2592000, "resetAt": 900},
+                "fetchedAt": 0
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            schedule.due(Pool::Codex, &account, 200, "2026-12-03", "07:00"),
+            (None, false)
+        );
+        assert_eq!(
+            schedule.due(Pool::Codex, &account, 900, "2026-12-03", "07:00"),
+            (Some(100), true)
+        );
+
+        // Antigravity: primary weekly full while third-party pool still has weekly quota.
+        let active = serde_json::json!({"usedPercent": 2, "windowSeconds": 18000, "resetAt": 500});
+        let idle = serde_json::json!({"usedPercent": 0, "windowSeconds": 18000});
+        let full_week =
+            serde_json::json!({"usedPercent": 100, "windowSeconds": 604800, "resetAt": 900});
+        let ok_week =
+            serde_json::json!({"usedPercent": 40, "windowSeconds": 604800, "resetAt": 900});
+        // Primary idle + full weekly, third-party active + ok weekly: auto does not fire for primary, timed still can.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "fiveHour": idle,
+                "oneWeek": full_week,
+                "thirdPartyFiveHour": active,
+                "thirdPartyOneWeek": ok_week,
+                "fetchedAt": 0
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            schedule.due(Pool::Antigravity, &account, 200, "2026-12-03", "07:00"),
+            (None, true)
+        );
+        // Third-party idle + ok weekly: auto fires for third-party.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "fiveHour": active,
+                "oneWeek": full_week,
+                "thirdPartyFiveHour": idle,
+                "thirdPartyOneWeek": ok_week,
+                "fetchedAt": 0
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            schedule.due(Pool::Antigravity, &account, 200, "2026-12-03", "07:00"),
+            (Some(200), true)
+        );
+        // Both pools weekly full: skips both auto and timed.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "fiveHour": idle,
+                "oneWeek": full_week,
+                "thirdPartyFiveHour": idle,
+                "thirdPartyOneWeek": full_week,
+                "fetchedAt": 0
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            schedule.due(Pool::Antigravity, &account, 200, "2026-12-03", "07:00"),
             (None, false)
         );
     }
