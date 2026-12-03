@@ -107,7 +107,12 @@ fn shell_key(name: &str, shell: Shell) -> Option<String> {
             Shell::Interactive => format!("interactive:{name}"),
         };
         if let Some((time, value)) = CACHE.lock().ok()?.get(&key) {
-            if time.elapsed() < std::time::Duration::from_secs(30) {
+            let ttl = if value.is_some() {
+                std::time::Duration::from_secs(300)
+            } else {
+                std::time::Duration::from_secs(30)
+            };
+            if time.elapsed() < ttl {
                 return value.clone();
             }
         }

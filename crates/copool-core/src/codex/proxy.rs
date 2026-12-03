@@ -147,25 +147,37 @@ impl Application {
         if self.preferences()?.host_api_only || !self.codex_proxy_switches(id, auth)? {
             return Ok(false);
         }
+        if let Some(provider) = auth.get("copoolProvider") {
+            let provider = self.codex_proxy_provider(provider)?;
+            let verified_key = self.codex_verify_provider_key(&provider).await?;
+            let _cfg = self.codex_config.lock().await;
+            // A switch, or the choice to only host the API, may have been made
+            // while the lock was awaited.
+            if self.preferences()?.host_api_only || !self.codex_proxy_switches(id, auth)? {
+                return Ok(false);
+            }
+            self.codex_select_provider(&provider, verified_key.as_deref())
+                .await?;
+            self.publish();
+            let turn = self.switch_turn(Pool::Codex).await;
+            drop(_cfg);
+            self.after_switch(turn, Pool::Codex, None).await?;
+            return Ok(true);
+        }
         let _op = self.codex.operations.lock().await;
+        let _cfg = self.codex_config.lock().await;
         // A switch, or the choice to only host the API, may have been made
         // while the lock was awaited.
         if self.preferences()?.host_api_only || !self.codex_proxy_switches(id, auth)? {
             return Ok(false);
         }
-        let credential = if let Some(provider) = auth.get("copoolProvider") {
-            let provider = self.codex_proxy_provider(provider)?;
-            self.codex_select_provider(&provider).await?;
-            self.publish();
-            None
-        } else {
-            let target = self
-                .codex_switch_login(id, crate::vault::KeychainAccess::Interactive)
-                .await?;
-            let login = codex::normalized_auth_for_write(target.document)?;
-            Some(codex::credential(&login, &Identity::default()))
-        };
+        let target = self
+            .codex_switch_login(id, crate::vault::KeychainAccess::Interactive)
+            .await?;
+        let login = codex::normalized_auth_for_write(target.document)?;
+        let credential = Some(codex::credential(&login, &Identity::default()));
         let turn = self.switch_turn(Pool::Codex).await;
+        drop(_cfg);
         drop(_op);
         self.after_switch(turn, Pool::Codex, credential).await?;
         Ok(true)

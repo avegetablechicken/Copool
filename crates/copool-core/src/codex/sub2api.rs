@@ -167,24 +167,48 @@ impl Application {
     pub(crate) fn codex_listed_providers(&self) -> Result<Vec<Provider>> {
         serde_json::from_value(self.registry(Pool::Codex).providers()?).map_err(|e| e.to_string())
     }
-    /// Puts Codex on a provider, under the pool's operations lock the caller
-    /// holds: `config.toml` selects the provider it reuses, else the one
-    /// Copool writes once a new shell exports the variable holding its key;
-    /// one Copool wrote for another provider is removed, as switching to an
+    /// Checks that a provider Copool would write to `config.toml` has its API
+    /// key variable exported, without holding `codex_config`. Returns the
+    /// verified variable name when one was checked.
+    pub(crate) async fn codex_verify_provider_key(&self, p: &Provider) -> Result<Option<String>> {
+        let target = target(&self.provider_definitions(), p)?;
+        let Target::Written(definition) = target else {
+            return Ok(None);
+        };
+        let env_key = definition.env_key.clone();
+        self.verify_written_provider_key(definition).await?;
+        Ok(env_key)
+    }
+    async fn verify_written_provider_key(&self, definition: Definition) -> Result<()> {
+        // A variable nothing exports would leave Codex without a key.
+        let paths = self.paths.clone();
+        let key = tokio::task::spawn_blocking(move || {
+            crate::proxy_integration::api_key(&definition, &paths)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if key.is_none_or(|key| key.trim().is_empty()) {
+            return Err(API_KEY_MISSING.into());
+        }
+        Ok(())
+    }
+    /// Puts Codex on a provider, under `codex_config` the caller holds:
+    /// `config.toml` selects the provider it reuses, else the one Copool
+    /// writes once a new shell exports the variable holding its key; one
+    /// Copool wrote for another provider is removed, as switching to an
     /// account removes it.
-    pub(crate) async fn codex_select_provider(&self, p: &Provider) -> Result<()> {
+    pub(crate) async fn codex_select_provider(
+        &self,
+        p: &Provider,
+        verified_key: Option<&str>,
+    ) -> Result<()> {
         let path = self.codex_config_path();
         let target = target(&self.provider_definitions(), p)?;
         if let Target::Written(definition) = &target {
-            // A variable nothing exports would leave Codex without a key.
-            let (definition, paths) = (definition.clone(), self.paths.clone());
-            let key = tokio::task::spawn_blocking(move || {
-                crate::proxy_integration::api_key(&definition, &paths)
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            if key.is_none_or(|key| key.trim().is_empty()) {
-                return Err(API_KEY_MISSING.into());
+            let already_verified =
+                verified_key.is_some_and(|key| definition.env_key.as_deref() == Some(key));
+            if !already_verified {
+                self.verify_written_provider_key(definition.clone()).await?;
             }
         }
         let raw = config::read(&path)?;
@@ -242,7 +266,7 @@ impl Application {
     /// wrote, if it uses the provider of this id: as it goes, no switch
     /// would take Codex off it any more.
     pub(crate) async fn codex_leave_provider(&self, id: &str) -> Result<()> {
-        let _op = self.codex.operations.lock().await;
+        let _cfg = self.codex_config.lock().await;
         if self.codex_provider_in_use()?.as_deref() != Some(id) {
             return Ok(());
         }

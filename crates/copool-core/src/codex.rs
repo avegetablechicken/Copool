@@ -540,23 +540,28 @@ impl Application {
         id: &str,
         access: KeychainAccess,
     ) -> Result<SwitchExecution> {
-        let _op = self.codex.operations.lock().await;
         if crate::provider_accounts::is_card(Pool::Codex, id) {
             let (member, account) = self.card(Pool::Codex, id)?;
             if !account.status.eq_ignore_ascii_case("active") {
                 return Err("Account is deactivated".into());
             }
             let provider = self.codex_provider(&member.key)?;
-            self.codex_select_provider(&provider).await?;
+            let verified_key = self.codex_verify_provider_key(&provider).await?;
+            let _cfg = self.codex_config.lock().await;
+            self.codex_select_provider(&provider, verified_key.as_deref())
+                .await?;
             self.publish();
             let turn = self.switch_turn(Pool::Codex).await;
-            drop(_op);
+            drop(_cfg);
             let mut execution = self.after_switch(turn, Pool::Codex, None).await?;
             execution.provider = Some(provider.record.name);
             return Ok(execution);
         }
+        let _op = self.codex.operations.lock().await;
+        let _cfg = self.codex_config.lock().await;
         let target = self.codex_switch_login(id, access).await?;
         let turn = self.switch_turn(Pool::Codex).await;
+        drop(_cfg);
         drop(_op);
         let login = codex::normalized_auth_for_write(target.document)?;
         let credential = codex::credential(&login, &Identity::default());

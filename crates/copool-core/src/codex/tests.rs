@@ -32,10 +32,22 @@ struct Fake {
     renewals: Mutex<usize>,
     /// What Codex writes to `auth.json` while a renewal is asked.
     meanwhile: Mutex<Option<(std::path::PathBuf, Value)>>,
+    /// When set, `usage` notifies the first and awaits the second before answering.
+    usage_gate: Mutex<
+        Option<(
+            std::sync::Arc<tokio::sync::Notify>,
+            std::sync::Arc<tokio::sync::Notify>,
+        )>,
+    >,
 }
 impl AccountNetwork for Fake {
     fn usage<'a>(&'a self, auth: &'a Value, _: &'a str) -> Response<'a, UsageSnapshot> {
         Box::pin(async move {
+            let gate = self.usage_gate.lock().unwrap().clone();
+            if let Some((entered, release)) = gate {
+                entered.notify_one();
+                release.notified().await;
+            }
             let access = codex::extract_auth(auth)?.access_token;
             if name_of(&access).is_some_and(|n| n.starts_with("expired")) {
                 return Err("token_expired".into());
@@ -1221,4 +1233,103 @@ async fn a_provider_in_use_that_goes_takes_codex_off_it() {
         std::fs::read_to_string(&config).unwrap(),
         "model_provider = \"mine\"\n"
     );
+}
+
+/// Switching between Codex providers (e.g. CLIProxyAPI to Sub2api) only edits
+/// `config.toml` and `written_provider`, so it must not wait behind an
+/// official Codex account refresh holding `codex.operations` across HTTP I/O.
+#[tokio::test]
+async fn switching_codex_providers_does_not_wait_for_account_refresh() {
+    use crate::login_store::suite::Fixture as _;
+    use std::sync::Arc;
+    let f = Fixture::open(true).await;
+    let config = f.app.codex_config_path();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "model = \"gpt\"\n").unwrap();
+    std::fs::write(
+        config.with_file_name(".env"),
+        "COPOOL_TEST_CPA_KEY=cpa-key\nCOPOOL_TEST_SUB2API_KEY=sub-key\n",
+    )
+    .unwrap();
+    let cpa = f
+        .app
+        .save_cliproxyapi_provider(json!({
+            "name": "CPA",
+            "baseURL": "https://cpa.example.com",
+            "apiKeyVariable": "COPOOL_TEST_CPA_KEY",
+            "password": "p",
+        }))
+        .await
+        .unwrap();
+    let cpa_id = cpa["id"].as_str().unwrap().to_owned();
+    let sub = f
+        .app
+        .save_provider(
+            Pool::Codex,
+            json!({
+                "name": "Sub",
+                "mode": "address",
+                "baseURL": "https://sub.example.com",
+                "apiKeyVariable": "COPOOL_TEST_SUB2API_KEY",
+                "username": "admin",
+                "password": "p",
+            }),
+        )
+        .await
+        .unwrap();
+    let sub_id = sub["id"].as_str().unwrap().to_owned();
+    for (provider_id, account_id, name) in [(&cpa_id, 1, "CPA Card"), (&sub_id, 2, "Sub Card")] {
+        f.app
+            .registry(Pool::Codex)
+            .edit_member(
+                provider_id,
+                &mut |m: &mut crate::provider_accounts::Member| {
+                    m.imported = vec![account_id];
+                    m.cached = vec![serde_json::from_value(json!({
+                        "id": account_id,
+                        "name": name,
+                        "accountType": "oauth",
+                        "status": "active",
+                    }))
+                    .unwrap()];
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let cpa_card = crate::provider_accounts::card_id(Pool::Codex, &cpa_id, 1);
+    let sub_card = crate::provider_accounts::card_id(Pool::Codex, &sub_id, 2);
+    // Start on CPA.
+    f.app.switch_account(Pool::Codex, &cpa_card).await.unwrap();
+    assert_eq!(f.app.codex_provider_in_use().unwrap(), Some(cpa_id));
+
+    // Import an official account and block its refresh mid-network while it
+    // holds `codex.operations`.
+    let login = Fixture::login("alice", "access-alice", now_unix_seconds() + 3600);
+    f.app
+        .import_json(Pool::Codex, &login.to_string())
+        .await
+        .unwrap();
+    let alice_id = f.id_of("alice");
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    *f.fake.usage_gate.lock().unwrap() = Some((entered.clone(), release.clone()));
+
+    let (refresh_result, switch_result) =
+        tokio::join!(f.app.refresh_usage(Pool::Codex, &alice_id), async {
+            entered.notified().await;
+            let switched = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                f.app.switch_account(Pool::Codex, &sub_card),
+            )
+            .await;
+            release.notify_one();
+            switched
+        });
+    refresh_result.unwrap();
+    switch_result
+        .expect("provider switch should not wait behind an official account refresh")
+        .unwrap();
+    assert_eq!(f.app.codex_provider_in_use().unwrap(), Some(sub_id));
+    assert_eq!(config::resolve_path(&config).id, "Sub");
 }

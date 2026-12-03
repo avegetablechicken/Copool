@@ -339,6 +339,9 @@ pub struct Application {
     /// Held to edit the CLIProxyAPI providers every pool shares.
     pub(crate) cliproxyapi_providers: std::sync::Mutex<()>,
     pub(crate) codex: crate::login_store::Locks,
+    /// Serializes Codex's `config.toml` and `written_provider` edits without
+    /// waiting on account refreshes holding `codex.operations`.
+    pub(crate) codex_config: Mutex<()>,
     /// Reads of Codex's `auth.json` answer this late with what was there
     /// when asked.
     #[cfg(test)]
@@ -428,6 +431,7 @@ impl Application {
             provider_saves: Default::default(),
             cliproxyapi_providers: Default::default(),
             codex: Default::default(),
+            codex_config: Mutex::new(()),
             #[cfg(test)]
             codex_live_read_delay_ms: Default::default(),
             greetings_inflight: Default::default(),
