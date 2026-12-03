@@ -797,6 +797,75 @@
       saved: theme,
     };
   }
+  /// Parses an HH:MM string into minutes from 00:00 (0..1439, or 1440 when
+  /// allow24 is set and the string is "24:00"); null when invalid.
+  function parseGreetingMinutes(time, allow24 = false) {
+    if (allow24 && time === "24:00") return 1440;
+    const match = typeof time === "string" ? /^(\d{2}):(\d{2})$/.exec(time) : null;
+    if (!match) return null;
+    const hours = Number(match[1]);
+    const minutes = Number(match[2]);
+    if (hours > 23 || minutes > 59) return null;
+    return hours * 60 + minutes;
+  }
+  function formatGreetingMinutes(minutes, allow24 = false) {
+    const rounded = Math.round(minutes);
+    if (allow24 && rounded === 1440) return "24:00";
+    const m = ((rounded % 1440) + 1440) % 1440;
+    return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  }
+  function localTimeToUtc(time, offsetMinutes = new Date().getTimezoneOffset()) {
+    const m = parseGreetingMinutes(time, false);
+    return m === null ? null : formatGreetingMinutes(m + offsetMinutes);
+  }
+  function utcTimeToLocal(time, offsetMinutes = new Date().getTimezoneOffset()) {
+    const m = parseGreetingMinutes(time, false);
+    return m === null ? null : formatGreetingMinutes(m - offsetMinutes);
+  }
+  /// Stored UTC daily times mapped to system-local HH:MM, sorted in local order.
+  function localGreetingTimes(utcTimes, offsetMinutes = new Date().getTimezoneOffset()) {
+    return (utcTimes || [])
+      .map((utc) => ({ utc, local: utcTimeToLocal(utc, offsetMinutes) }))
+      .filter((entry) => entry.local !== null)
+      .sort((a, b) => a.local.localeCompare(b.local));
+  }
+  /// Stored UTC auto-greet range converted to local minutes (0..1440).
+  function greetingRangeFromUtc(autoStart, autoEnd, offsetMinutes = new Date().getTimezoneOffset()) {
+    const sm = parseGreetingMinutes(autoStart, true);
+    const em = parseGreetingMinutes(autoEnd, true);
+    if (sm === null || em === null || sm % 1440 === em % 1440) return { start: 0, end: 1440 };
+    const start = (((sm - offsetMinutes) % 1440) + 1440) % 1440;
+    let end = (((em - offsetMinutes) % 1440) + 1440) % 1440;
+    if (end === 0 && start > 0) end = 1440;
+    return { start, end };
+  }
+  /// Local minutes (0..1440) converted to stored UTC HH:MM (or null/null for full day).
+  function greetingRangeToUtc(start, end, offsetMinutes = new Date().getTimezoneOffset()) {
+    const sm = ((Math.round(start) % 1440) + 1440) % 1440;
+    const em = ((Math.round(end) % 1440) + 1440) % 1440;
+    if (sm === em) return { autoStart: null, autoEnd: null };
+    return {
+      autoStart: formatGreetingMinutes(sm + offsetMinutes),
+      autoEnd: formatGreetingMinutes(em + offsetMinutes),
+    };
+  }
+  function snapGreetingMinutes(ratio, step = 15) {
+    const clamped = Math.max(0, Math.min(1, ratio));
+    const snapped = Math.round((clamped * 1440) / step) * step;
+    return Math.max(0, Math.min(1440, snapped));
+  }
+  /// Active fill segments (percentages 0..100) on a 24h bar; wraps midnight when start > end.
+  function greetingRangeSegments(start, end) {
+    if (start % 1440 === end % 1440) return [{ left: 0, width: 100 }];
+    if (start < end) return [{ left: (start / 1440) * 100, width: ((end - start) / 1440) * 100 }];
+    const segments = [];
+    if (end > 0) segments.push({ left: 0, width: (end / 1440) * 100 });
+    if (start < 1440) segments.push({ left: (start / 1440) * 100, width: ((1440 - start) / 1440) * 100 });
+    return segments;
+  }
+  function greetingRangeLabel(start, end) {
+    return `${formatGreetingMinutes(start, true)}–${formatGreetingMinutes(end, true)}`;
+  }
   /// The greeting times with a new one, in order; null for no time or one
   /// already set.
   function withGreetingTime(times, time) {
@@ -913,6 +982,16 @@
     poolSelection,
     poolShortcut,
     themeAttributes,
+    parseGreetingMinutes,
+    formatGreetingMinutes,
+    localTimeToUtc,
+    utcTimeToLocal,
+    localGreetingTimes,
+    greetingRangeFromUtc,
+    greetingRangeToUtc,
+    snapGreetingMinutes,
+    greetingRangeSegments,
+    greetingRangeLabel,
     withGreetingTime,
     withoutGreetingTime,
     switchNotice,

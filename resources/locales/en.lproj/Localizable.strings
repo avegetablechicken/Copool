@@ -577,6 +577,10 @@
 "accounts.say_hi.now" = "Greet now";
 "accounts.say_hi.auto" = "Auto greet";
 "accounts.say_hi.auto_help" = "Greets as soon as the 5h window is idle.";
+"accounts.say_hi.during" = "During";
+"accounts.say_hi.during_help" = "Local time. Auto greet only runs within this range; start after end spans midnight.";
+"accounts.say_hi.range_start" = "Start time";
+"accounts.say_hi.range_end" = "End time";
 "accounts.say_hi.times" = "Greet daily at";
 "accounts.say_hi.times_help" = "Local time. Copool must be running; missed times are skipped.";
 "accounts.card.edit" = "Edit Card…";

@@ -799,7 +799,9 @@ async fn a_deleted_account_has_no_scheduled_greeting() {
             Pool::Codex,
             &id,
             false,
-            vec![chrono::Local::now().format("%H:%M").to_string()],
+            vec![chrono::Utc::now().format("%H:%M").to_string()],
+            None,
+            None,
         )
         .await
         .unwrap();

@@ -193,9 +193,17 @@ test("a card that greets reads its greeting schedule as it turns over, and saves
   await controller.saveGreeting(state, "a", false, ["08:00", "09:00"]);
   assert.deepEqual(calls, [
     ["greeting_schedule", { id: "a" }],
-    ["set_greeting_schedule", { id: "a", auto: false, times: ["08:00", "09:00"] }],
+    [
+      "set_greeting_schedule",
+      { id: "a", auto: false, times: ["08:00", "09:00"], autoStart: null, autoEnd: null },
+    ],
   ]);
-  assert.deepEqual(state.schedule, { auto: false, times: ["08:00", "09:00"] });
+  assert.deepEqual(state.schedule, {
+    auto: false,
+    times: ["08:00", "09:00"],
+    autoStart: null,
+    autoEnd: null,
+  });
   // One it could not read is told, and the card turns over without it.
   const failed = [];
   const broken = new Accounts(async () => { throw new Error("offline"); }, [card], () => {}, () => {}, { pool: "codex" });
@@ -404,7 +412,9 @@ test("greeting times are added in order once and removed by value", async () => 
   // Saving keeps Auto and shows the times saved on the card.
   const state = { schedule: { auto: true, times: ["08:00"], lastError: null } };
   await back.saveGreeting("a", state, true, []);
-  assert.deepEqual(saves, [["set_greeting_schedule", { id: "a", auto: true, times: [] }]]);
+  assert.deepEqual(saves, [
+    ["set_greeting_schedule", { id: "a", auto: true, times: [], autoStart: null, autoEnd: null }],
+  ]);
   assert.deepEqual(state.schedule.times, []);
   assert.equal(state.schedule.auto, true);
 });
@@ -426,7 +436,12 @@ test("greeting edits made one after another each keep the ones before", async ()
   const notices = [];
   let renders = 0;
   const back = CardBack.create(
-    host({ controller, renderEditing: () => renders++, notice: (error) => notices.push(error.message) }),
+    host({
+      controller,
+      timezoneOffset: () => 0,
+      renderEditing: () => renders++,
+      notice: (error) => notices.push(error.message),
+    }),
   );
   const state = await edited(controller, "a");
   // Auto turned on, then a time removed before the first save is made: the
@@ -436,10 +451,19 @@ test("greeting edits made one after another each keep the ones before", async ()
   auto.checked = true;
   auto.onchange();
   section.find((node) => node.classList.contains("back-time-remove")).click();
-  assert.deepEqual(state.schedule, { auto: true, times: ["12:00"], lastError: null });
+  assert.deepEqual(state.schedule, {
+    auto: true,
+    times: ["12:00"],
+    autoStart: null,
+    autoEnd: null,
+    lastError: null,
+  });
   assert.ok(renders >= 2);
   await tick();
-  assert.deepEqual(requests.map((r) => r.args), [{ id: "a", auto: true, times: ["12:00"] }]);
+  assert.deepEqual(
+    requests.map((r) => r.args),
+    [{ id: "a", auto: true, times: ["12:00"], autoStart: null, autoEnd: null }],
+  );
   requests[0].resolve();
   await tick();
   assert.equal(requests.length, 1);
@@ -454,10 +478,13 @@ test("greeting edits made one after another each keep the ones before", async ()
   assert.equal(requests.length, 2);
   requests[1].resolve();
   await tick();
-  assert.deepEqual(requests.map((r) => r.args).slice(1), [
-    { id: "a", auto: false, times: ["12:00"] },
-    { id: "a", auto: false, times: [] },
-  ]);
+  assert.deepEqual(
+    requests.map((r) => r.args).slice(1),
+    [
+      { id: "a", auto: false, times: ["12:00"], autoStart: null, autoEnd: null },
+      { id: "a", auto: false, times: [], autoStart: null, autoEnd: null },
+    ],
+  );
   requests[2].resolve();
   await tick();
   // One that fails is told, and the draft shows the schedule saved again.
@@ -470,7 +497,13 @@ test("greeting edits made one after another each keep the ones before", async ()
   requests[3].resolve();
   await tick();
   assert.deepEqual(notices, ["offline"]);
-  assert.deepEqual(state.schedule, { auto: false, times: [], lastError: null });
+  assert.deepEqual(state.schedule, {
+    auto: false,
+    times: [],
+    autoStart: null,
+    autoEnd: null,
+    lastError: null,
+  });
 });
 
 // Which items a card's menu has is card-view.js's (card-view.test.cjs);
@@ -757,4 +790,102 @@ test("daily greeting times and Add time flow inline after the label and wrap whe
   assert.match(rule(".back-stack > .back-label:has(.back-note)"), /flex-basis:\s*100%;/);
   assert.match(rule(".back-times"), /display:\s*contents;/);
   assert.match(rule(".back-time"), /white-space:\s*nowrap;/);
+});
+
+test("auto greet shows During range bar when enabled, supports dragging across midnight, and stores UTC", async () => {
+  const saves = [];
+  const invoke = async (command, args) => saves.push([command, args]);
+  const card = { id: "a", usage: { planType: "plus" }, proxyUrl: "" };
+  const controller = new Accounts(invoke, [card], () => {}, () => {}, { pool: "codex" });
+  // Simulate UTC+8 (getTimezoneOffset() === -480).
+  const back = CardBack.create(
+    host({ controller, timezoneOffset: () => -480, notice: (error) => { throw error; } }),
+  );
+
+  // Disabled: no During row.
+  const offState = { adding: null, schedule: { auto: false, times: [], autoStart: null, autoEnd: null } };
+  const offSection = back.greetingSection(card, offState);
+  assert.equal(offSection.field("greeting-range"), null);
+
+  // Enabled with UTC 14:00..00:00 -> Local 22:00..08:00 (wrapping midnight!).
+  const state = {
+    adding: null,
+    schedule: { auto: true, times: [], autoStart: "14:00", autoEnd: "00:00" },
+  };
+  const section = back.greetingSection(card, state);
+  const track = section.field("greeting-range");
+  assert.ok(track, "During range bar rendered when auto greet is enabled");
+  assert.equal(section.find((n) => n.classList.contains("back-range-value")).textContent, "22:00–08:00");
+  const fills = section.findAll((n) => n.classList.contains("back-range-fill"));
+  assert.equal(fills.length, 2);
+  assert.equal(fills[0].style.left, "0%");
+  assert.ok(Math.abs(parseFloat(fills[0].style.width) - (8 / 24) * 100) < 0.01);
+  assert.ok(Math.abs(parseFloat(fills[1].style.left) - (22 / 24) * 100) < 0.01);
+  assert.ok(Math.abs(parseFloat(fills[1].style.width) - (2 / 24) * 100) < 0.01);
+
+  // Drag start thumb from 22:00 to 23:00 local (15:00 UTC) and commit on pointerup.
+  track.getBoundingClientRect = () => ({ left: 0, width: 240 });
+  const startThumb = section.field("greeting-range-start");
+  startThumb.dispatch("pointerdown", { button: 0, clientX: 220, pointerId: 1 });
+  track.dispatch("pointermove", { clientX: 230, pointerId: 1 });
+  assert.equal(section.find((n) => n.classList.contains("back-range-value")).textContent, "23:00–08:00");
+  track.dispatch("pointerup", { clientX: 230, pointerId: 1 });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(saves, [
+    [
+      "set_greeting_schedule",
+      { id: "a", auto: true, times: [], autoStart: "15:00", autoEnd: "00:00" },
+    ],
+  ]);
+
+  // Drag end thumb to 24:00 local (16:00 UTC) -> single daytime/evening segment 23:00–24:00.
+  const endThumb = section.field("greeting-range-end");
+  endThumb.dispatch("pointerdown", { button: 0, clientX: 80, pointerId: 2 });
+  track.dispatch("pointermove", { clientX: 240, pointerId: 2 });
+  assert.equal(section.find((n) => n.classList.contains("back-range-value")).textContent, "23:00–24:00");
+  assert.equal(fills[1].style.display, "none");
+  track.dispatch("pointerup", { clientX: 240, pointerId: 2 });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(saves[1], [
+    "set_greeting_schedule",
+    { id: "a", auto: true, times: [], autoStart: "15:00", autoEnd: "16:00" },
+  ]);
+});
+
+test("daily greeting times display in system timezone and save as UTC", async () => {
+  const saves = [];
+  const invoke = async (command, args) => saves.push([command, args]);
+  const card = { id: "a", usage: { planType: "plus" }, proxyUrl: "" };
+  const controller = new Accounts(invoke, [card], () => {}, () => {}, { pool: "codex" });
+  // Simulate UTC+8 (-480): UTC 00:00 = Local 08:00, UTC 16:30 = Local 00:30.
+  const back = CardBack.create(
+    host({ controller, timezoneOffset: () => -480, notice: (error) => { throw error; } }),
+  );
+  const state = {
+    adding: "09:15",
+    schedule: { auto: false, times: ["00:00", "16:30"], autoStart: null, autoEnd: null },
+  };
+  const section = back.greetingSection(card, state);
+  const chips = section
+    .findAll((n) => n.classList.contains("back-time") && !n.classList.contains("adding"))
+    .map((n) => n.textContent);
+  assert.deepEqual(chips, ["00:30", "08:00"]);
+
+  // Adding local 09:15 saves UTC 01:15.
+  const input = section.field("greeting-time");
+  input.isConnected = true;
+  input.onblur();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(saves[0], [
+    "set_greeting_schedule",
+    { id: "a", auto: false, times: ["00:00", "01:15", "16:30"], autoStart: null, autoEnd: null },
+  ]);
+
+  // Removing the first local chip (00:30 -> UTC 16:30) removes 16:30 from UTC times.
+  section.find((n) => n.classList.contains("back-time-remove")).click();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(saves[1], [
+    "set_greeting_schedule",
+    { id: "a", auto: false, times: ["00:00", "01:15"], autoStart: null, autoEnd: null },
+  ]);
 });

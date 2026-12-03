@@ -1,6 +1,6 @@
 //! Persistent, per-account greetings. Timers belong to the service, not the webview.
 use crate::{persistence::write_json, provider_registry::Kind, AccountSummary, Application, Pool};
-use chrono::Local;
+use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -9,8 +9,13 @@ type Result<T> = std::result::Result<T, String>;
 #[serde(default, rename_all = "camelCase")]
 pub struct GreetingSchedule {
     pub auto: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_end: Option<String>,
     pub times: Vec<String>,
     pub last_error: Option<String>,
+    utc: bool,
     last_auto: Option<i64>,
     retry_after: i64,
     last_times: BTreeMap<String, String>,
@@ -19,24 +24,60 @@ type Schedules = BTreeMap<String, GreetingSchedule>;
 fn key(pool: Pool, id: &str) -> String {
     format!("{}:{id}", pool.name())
 }
+fn parse_hhmm(time: &str, allow_24: bool) -> Result<u16> {
+    if allow_24 && time == "24:00" {
+        return Ok(1440);
+    }
+    let b = time.as_bytes();
+    if b.len() != 5
+        || b[2] != b':'
+        || ![b[0], b[1], b[3], b[4]].iter().all(u8::is_ascii_digit)
+        || &time[..2] > "23"
+        || &time[3..] > "59"
+    {
+        return Err("Invalid greeting time; use HH:MM".into());
+    }
+    let hours = ((b[0] - b'0') * 10 + (b[1] - b'0')) as u16;
+    let minutes = ((b[3] - b'0') * 10 + (b[4] - b'0')) as u16;
+    Ok(hours * 60 + minutes)
+}
+fn format_hhmm(minutes: u16) -> String {
+    let m = minutes % 1440;
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+fn shift_hhmm(time: &str, delta_minutes: i32) -> Option<String> {
+    let m = parse_hhmm(time, true).ok()? as i32;
+    let shifted = (m + delta_minutes).rem_euclid(1440) as u16;
+    Some(format_hhmm(shifted))
+}
 fn normalize_times(times: &mut Vec<String>) -> Result<()> {
     if times.len() > 48 {
         return Err("At most 48 greeting times are allowed".into());
     }
     for time in times.iter() {
-        let b = time.as_bytes();
-        if b.len() != 5
-            || b[2] != b':'
-            || ![b[0], b[1], b[3], b[4]].iter().all(u8::is_ascii_digit)
-            || &time[..2] > "23"
-            || &time[3..] > "59"
-        {
-            return Err("Invalid greeting time; use HH:MM".into());
-        }
+        parse_hhmm(time, false)?;
     }
     times.sort();
     times.dedup();
     Ok(())
+}
+fn normalize_auto_range(
+    start: Option<String>,
+    end: Option<String>,
+) -> Result<(Option<String>, Option<String>)> {
+    match (start, end) {
+        (None, None) => Ok((None, None)),
+        (Some(start), Some(end)) => {
+            let sm = parse_hhmm(&start, true)? % 1440;
+            let em = parse_hhmm(&end, true)? % 1440;
+            if sm == em {
+                Ok((None, None))
+            } else {
+                Ok((Some(format_hhmm(sm)), Some(format_hhmm(em))))
+            }
+        }
+        _ => Err("Invalid auto greeting range; provide both start and end".into()),
+    }
 }
 /// A card that may say hi: any Claude or Antigravity card; a Codex Plus
 /// card, not a Sub2api provider's; never a deleted one.
@@ -96,11 +137,36 @@ impl GreetingSchedule {
             .unwrap_or(0);
         let auto = reset.filter(|reset| {
             self.auto
+                && self.in_auto_range(time)
                 && *reset <= now.saturating_add(offset)
                 && self.last_auto.is_none_or(|last| *reset > last)
                 && now >= self.retry_after
         });
         (auto, self.timed_pending(day, time))
+    }
+    /// Whether `time` (UTC HH:MM) falls within the configured auto-greet range.
+    /// An unset range, or one where start equals end, allows auto greetings all day.
+    /// When start is after end, the range wraps across midnight.
+    fn in_auto_range(&self, time: &str) -> bool {
+        let (Some(start), Some(end)) = (self.auto_start.as_deref(), self.auto_end.as_deref())
+        else {
+            return true;
+        };
+        let (Ok(start), Ok(end), Ok(now)) = (
+            parse_hhmm(start, true),
+            parse_hhmm(end, true),
+            parse_hhmm(time, false),
+        ) else {
+            return true;
+        };
+        let (start, end) = (start % 1440, end % 1440);
+        if start == end {
+            true
+        } else if start < end {
+            now >= start && now < end
+        } else {
+            now >= start || now < end
+        }
     }
     /// One of its daily times is now and has yet to be said today.
     fn timed_pending(&self, day: &str, time: &str) -> bool {
@@ -170,7 +236,7 @@ fn pending(schedules: &Schedules, pool: Pool, day: &str, time: &str) -> (bool, b
         .filter(|(key, _)| key.starts_with(&prefix))
         .map(|(_, schedule)| schedule);
     let timed = ours.clone().any(|s| s.timed_pending(day, time));
-    (timed, ours.any(|s| s.auto))
+    (timed, ours.any(|s| s.auto && s.in_auto_range(time)))
 }
 pub(crate) struct GreetingGuard<'a> {
     app: &'a Application,
@@ -194,11 +260,28 @@ impl Application {
         Ok(GreetingGuard { app: self, key })
     }
     fn load_greetings(&self) -> Result<Schedules> {
-        match std::fs::read(self.paths.data_dir.join("greetings.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
-            Err(e) => Err(e.to_string()),
+        let mut schedules: Schedules =
+            match std::fs::read(self.paths.data_dir.join("greetings.json")) {
+                Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+                Err(e) => return Err(e.to_string()),
+            };
+        let delta_minutes = -(Local::now().offset().local_minus_utc() / 60);
+        for schedule in schedules.values_mut() {
+            if !schedule.utc {
+                if !schedule.times.is_empty() {
+                    schedule.times = schedule
+                        .times
+                        .iter()
+                        .filter_map(|t| shift_hhmm(t, delta_minutes))
+                        .collect();
+                    schedule.times.sort();
+                    schedule.times.dedup();
+                }
+                schedule.utc = true;
+            }
         }
+        Ok(schedules)
     }
     fn save_greetings(&self, schedules: &Schedules) -> Result<()> {
         write_json(&self.paths.data_dir.join("greetings.json"), schedules)
@@ -216,8 +299,11 @@ impl Application {
         id: &str,
         auto: bool,
         mut times: Vec<String>,
+        auto_start: Option<String>,
+        auto_end: Option<String>,
     ) -> Result<()> {
         normalize_times(&mut times)?;
+        let (auto_start, auto_end) = normalize_auto_range(auto_start, auto_end)?;
         let accounts = self.accounts(pool).await?;
         if !accounts.iter().any(|a| a.id == id && eligible(a, pool)) {
             return Err("Account is not eligible for scheduled greetings; refresh it first".into());
@@ -226,7 +312,10 @@ impl Application {
         let mut all = self.load_greetings()?;
         let schedule = all.entry(key(pool, id)).or_default();
         schedule.auto = auto;
+        schedule.auto_start = auto_start;
+        schedule.auto_end = auto_end;
         schedule.times = times;
+        schedule.utc = true;
         self.save_greetings(&all)
     }
     pub(crate) async fn background_greetings(self: Arc<Self>) {
@@ -248,7 +337,7 @@ impl Application {
                     for pool in Pool::ALL {
                         // Cards are read for a daily time as it comes, and
                         // for automatic greetings every `AUTO_CHECK`.
-                        let clock = Local::now();
+                        let clock = Utc::now();
                         let (timed, auto) = pending(
                             &enabled,
                             pool,
@@ -261,7 +350,7 @@ impl Application {
                         if auto { *checked = Some(std::time::Instant::now()); }
                         let accounts = self.accounts(pool).await;
                         let Ok(accounts) = accounts else { continue };
-                        let now = Local::now();
+                        let now = Utc::now();
                         let day = now.format("%Y-%m-%d").to_string();
                         let time = now.format("%H:%M").to_string();
                         let _lock = self.operations.lock().await;
@@ -666,9 +755,16 @@ mod tests {
             }]}),
         )
         .unwrap();
-        app.set_greeting_schedule(Pool::Codex, "a", true, vec!["09:00".into(), "08:00".into()])
-            .await
-            .unwrap();
+        app.set_greeting_schedule(
+            Pool::Codex,
+            "a",
+            true,
+            vec!["09:00".into(), "08:00".into()],
+            Some("22:00".into()),
+            Some("08:00".into()),
+        )
+        .await
+        .unwrap();
         let guard = app.begin_greeting(Pool::Codex, "a").unwrap();
         assert!(app.begin_greeting(Pool::Codex, "a").is_err());
         assert!(app.begin_greeting(Pool::Claude, "a").is_ok());
@@ -678,11 +774,125 @@ mod tests {
         let app = Application::open_with_secrets(paths, Arc::new(NoSecrets)).unwrap();
         let schedule = app.greeting_schedule(Pool::Codex, "a").await.unwrap();
         assert!(schedule.auto);
+        assert_eq!(schedule.auto_start.as_deref(), Some("22:00"));
+        assert_eq!(schedule.auto_end.as_deref(), Some("08:00"));
         assert_eq!(schedule.times, ["08:00", "09:00"]);
         assert!(!app.greeting_schedule(Pool::Claude, "a").await.unwrap().auto);
-        app.set_greeting_schedule(Pool::Codex, "a", false, vec![])
+        app.set_greeting_schedule(Pool::Codex, "a", false, vec![], None, None)
             .await
             .unwrap();
-        assert!(!app.greeting_schedule(Pool::Codex, "a").await.unwrap().auto);
+        let cleared = app.greeting_schedule(Pool::Codex, "a").await.unwrap();
+        assert!(!cleared.auto);
+        assert_eq!(cleared.auto_start, None);
+        assert_eq!(cleared.auto_end, None);
+    }
+    #[test]
+    fn auto_range_filters_daytime_overnight_and_full_day() {
+        assert_eq!(normalize_auto_range(None, None).unwrap(), (None, None));
+        assert_eq!(
+            normalize_auto_range(Some("00:00".into()), Some("24:00".into())).unwrap(),
+            (None, None)
+        );
+        assert_eq!(
+            normalize_auto_range(Some("08:00".into()), Some("08:00".into())).unwrap(),
+            (None, None)
+        );
+        assert_eq!(
+            normalize_auto_range(Some("22:00".into()), Some("24:00".into())).unwrap(),
+            (Some("22:00".into()), Some("00:00".into()))
+        );
+        assert!(normalize_auto_range(Some("08:00".into()), None).is_err());
+        assert!(normalize_auto_range(None, Some("22:00".into())).is_err());
+        assert!(normalize_auto_range(Some("25:00".into()), Some("08:00".into())).is_err());
+
+        let stored: crate::models::StoredAccount = serde_json::from_value(serde_json::json!({
+            "id":"test", "label":"test", "accountId":"test", "addedAt":0, "updatedAt":0, "authJson":{}
+        }))
+        .unwrap();
+        let mut account = stored.to_summary(None);
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "fiveHour":{"usedPercent":0, "windowSeconds":18000, "resetAt":100}, "fetchedAt":0
+            }))
+            .unwrap(),
+        );
+
+        // Daytime range: 08:00..22:00 UTC.
+        let daytime = GreetingSchedule {
+            auto: true,
+            auto_start: Some("08:00".into()),
+            auto_end: Some("22:00".into()),
+            times: vec!["07:00".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            daytime.due(Pool::Codex, &account, 100, "2026-01-01", "07:59"),
+            (None, false)
+        );
+        assert_eq!(
+            daytime.due(Pool::Codex, &account, 100, "2026-01-01", "08:00"),
+            (Some(100), false)
+        );
+        assert_eq!(
+            daytime.due(Pool::Codex, &account, 100, "2026-01-01", "21:59"),
+            (Some(100), false)
+        );
+        assert_eq!(
+            daytime.due(Pool::Codex, &account, 100, "2026-01-01", "22:00"),
+            (None, false)
+        );
+        // Daily greet is unaffected by auto range.
+        assert_eq!(
+            daytime.due(Pool::Codex, &account, 100, "2026-01-01", "07:00"),
+            (None, true)
+        );
+
+        // Overnight range crossing midnight: 22:00..08:00 UTC.
+        let overnight = GreetingSchedule {
+            auto: true,
+            auto_start: Some("22:00".into()),
+            auto_end: Some("08:00".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            overnight.due(Pool::Codex, &account, 100, "2026-01-01", "21:59"),
+            (None, false)
+        );
+        assert_eq!(
+            overnight.due(Pool::Codex, &account, 100, "2026-01-01", "22:00"),
+            (Some(100), false)
+        );
+        assert_eq!(
+            overnight.due(Pool::Codex, &account, 100, "2026-01-01", "23:59"),
+            (Some(100), false)
+        );
+        assert_eq!(
+            overnight.due(Pool::Codex, &account, 100, "2026-01-01", "00:00"),
+            (Some(100), false)
+        );
+        assert_eq!(
+            overnight.due(Pool::Codex, &account, 100, "2026-01-01", "07:59"),
+            (Some(100), false)
+        );
+        assert_eq!(
+            overnight.due(Pool::Codex, &account, 100, "2026-01-01", "08:00"),
+            (None, false)
+        );
+
+        // pending() also skips auto checks outside the active range.
+        let mut schedules = Schedules::new();
+        schedules.insert(key(Pool::Codex, "a"), overnight);
+        assert_eq!(
+            pending(&schedules, Pool::Codex, "2026-01-01", "12:00"),
+            (false, false)
+        );
+        assert_eq!(
+            pending(&schedules, Pool::Codex, "2026-01-01", "23:00"),
+            (false, true)
+        );
+        assert_eq!(
+            pending(&schedules, Pool::Codex, "2026-01-01", "02:00"),
+            (false, true)
+        );
     }
 }

@@ -567,6 +567,10 @@
 "accounts.say_hi.now" = "今すぐ挨拶する";
 "accounts.say_hi.auto" = "自動で挨拶する";
 "accounts.say_hi.auto_help" = "5h ウィンドウが空いたらすぐに挨拶します。";
+"accounts.say_hi.during" = "時間帯";
+"accounts.say_hi.during_help" = "現地時刻で実行します。この時間帯のみ自動で挨拶します。開始が終了より後の場合は日付をまたぎます。";
+"accounts.say_hi.range_start" = "開始時刻";
+"accounts.say_hi.range_end" = "終了時刻";
 "accounts.say_hi.times" = "毎日この時刻に挨拶";
 "accounts.say_hi.times_help" = "現地時刻で実行します。Copool の起動が必要で、過ぎた時刻は実行されません。";
 "accounts.card.edit" = "カードを編集…";

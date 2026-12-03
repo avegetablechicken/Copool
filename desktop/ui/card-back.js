@@ -31,6 +31,8 @@
     const { el, button } = host;
     const tr = (...args) => host.tr(...args);
     const timers = host.timers ?? globalThis;
+    const timezoneOffset = () =>
+      typeof host.timezoneOffset === "function" ? host.timezoneOffset() : new Date().getTimezoneOffset();
     /// The shared account proxy a blank proxy uses, when one is set; a
     /// Sub2api provider's never does.
     function sharedProxy(owner) {
@@ -248,24 +250,25 @@
           tr("accounts.say_hi.auto_help"),
         ),
       );
+      if (schedule.auto) section.group.append(autoRangeRow(account, state));
       const daily = el("div", "back-row back-stack");
       // What the times do shows on their name; a failed greeting under it.
       const dailyLabel = el("span", "back-label", tr("accounts.say_hi.times"));
       dailyLabel.title = tr("accounts.say_hi.times_help");
       if (schedule.lastError) dailyLabel.append(el("span", "back-note error", schedule.lastError));
       const times = el("div", "back-times");
-      for (const time of schedule.times) {
-        const chip = el("span", "back-time", time);
+      for (const entry of P.localGreetingTimes(schedule.times, timezoneOffset())) {
+        const chip = el("span", "back-time", entry.local);
         const remove = button("", "close", "back-time-remove", () =>
           saveGreeting(
             account.id,
             state,
             state.schedule.auto,
-            P.withoutGreetingTime(state.schedule.times, time),
+            P.withoutGreetingTime(state.schedule.times, entry.utc),
           ),
         );
         remove.title = tr("accounts.say_hi.remove");
-        remove.setAttribute("aria-label", `${tr("accounts.say_hi.remove")} ${time}`);
+        remove.setAttribute("aria-label", `${tr("accounts.say_hi.remove")} ${entry.local}`);
         chip.append(remove);
         times.append(chip);
       }
@@ -280,7 +283,8 @@
         const commit = () => {
           if (!input.isConnected || state.adding === null) return;
           state.adding = null;
-          const times = P.withGreetingTime(state.schedule.times, input.value);
+          const utcTime = P.localTimeToUtc(input.value, timezoneOffset());
+          const times = utcTime ? P.withGreetingTime(state.schedule.times, utcTime) : null;
           if (times) saveGreeting(account.id, state, state.schedule.auto, times);
           else host.renderEditing();
         };
@@ -317,11 +321,187 @@
       section.group.append(daily);
       return section;
     }
+    /// 24-hour range bar for Auto greet, in system local time (stored as UTC).
+    /// Start may be placed after end to span across midnight.
+    function autoRangeRow(account, state) {
+      const range = P.greetingRangeFromUtc(
+        state.schedule.autoStart,
+        state.schedule.autoEnd,
+        timezoneOffset(),
+      );
+      let start = range.start;
+      let end = range.end;
+      let activeThumb = null;
+      let moved = false;
+
+      const row = el("div", "back-row back-range");
+      const head = el("div", "back-range-head");
+      const label = el("span", "back-label", tr("accounts.say_hi.during"));
+      label.title = tr("accounts.say_hi.during_help");
+      const value = el("span", "back-range-value");
+      head.append(label, value);
+
+      const track = el("div", "back-range-track");
+      track.dataset.backField = "greeting-range";
+      const rail = el("div", "back-range-rail");
+      const fillA = el("div", "back-range-fill");
+      const fillB = el("div", "back-range-fill");
+      rail.append(fillA, fillB);
+
+      const makeThumb = (role) => {
+        const thumb = el("button", `back-range-thumb ${role}`);
+        thumb.type = "button";
+        thumb.dataset.backField = role === "start" ? "greeting-range-start" : "greeting-range-end";
+        thumb.setAttribute("role", "slider");
+        thumb.setAttribute("aria-valuemin", "0");
+        thumb.setAttribute("aria-valuemax", "1440");
+        thumb.setAttribute(
+          "aria-label",
+          tr(role === "start" ? "accounts.say_hi.range_start" : "accounts.say_hi.range_end"),
+        );
+        return thumb;
+      };
+      const startThumb = makeThumb("start");
+      const endThumb = makeThumb("end");
+      track.append(rail, startThumb, endThumb);
+
+      const ticks = el("div", "back-range-ticks");
+      for (const mark of ["00:00", "06:00", "12:00", "18:00", "24:00"]) {
+        ticks.append(el("span", "back-range-tick", mark));
+      }
+
+      const sync = () => {
+        const segments = P.greetingRangeSegments(start, end);
+        const fills = [fillA, fillB];
+        for (let i = 0; i < fills.length; i++) {
+          const seg = segments[i];
+          if (seg) {
+            fills[i].style.display = "";
+            fills[i].style.left = `${seg.left}%`;
+            fills[i].style.width = `${seg.width}%`;
+          } else {
+            fills[i].style.display = "none";
+            fills[i].style.left = "0%";
+            fills[i].style.width = "0%";
+          }
+        }
+        const startText = P.formatGreetingMinutes(start, true);
+        const endText = P.formatGreetingMinutes(end, true);
+        value.textContent = P.greetingRangeLabel(start, end);
+        startThumb.style.left = `${(start / 1440) * 100}%`;
+        startThumb.setAttribute("aria-valuenow", String(start));
+        startThumb.setAttribute("aria-valuetext", startText);
+        startThumb.title = `${tr("accounts.say_hi.range_start")} ${startText}`;
+        endThumb.style.left = `${(end / 1440) * 100}%`;
+        endThumb.setAttribute("aria-valuenow", String(end));
+        endThumb.setAttribute("aria-valuetext", endText);
+        endThumb.title = `${tr("accounts.say_hi.range_end")} ${endText}`;
+        startThumb.classList.toggle("active", activeThumb === "start");
+        endThumb.classList.toggle("active", activeThumb === "end");
+      };
+
+      const commit = () => {
+        const { autoStart, autoEnd } = P.greetingRangeToUtc(start, end, timezoneOffset());
+        saveGreeting(account.id, state, state.schedule.auto, state.schedule.times, autoStart, autoEnd);
+      };
+
+      const minutesAt = (clientX) => {
+        if (typeof clientX !== "number") return null;
+        const rect = track.getBoundingClientRect?.();
+        if (!rect || rect.width <= 0) return null;
+        return P.snapGreetingMinutes((clientX - rect.left) / rect.width, 15);
+      };
+
+      const beginDrag = (role, event, jumpToPointer) => {
+        if (event.button !== undefined && event.button !== 0) return;
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        activeThumb = role;
+        moved = jumpToPointer;
+        if (jumpToPointer) {
+          const next = minutesAt(event.clientX);
+          if (next !== null) {
+            if (role === "start") start = next;
+            else end = next;
+          }
+        }
+        sync();
+        track.setPointerCapture?.(event.pointerId);
+      };
+
+      startThumb.addEventListener("pointerdown", (event) => beginDrag("start", event, false));
+      endThumb.addEventListener("pointerdown", (event) => beginDrag("end", event, false));
+      track.addEventListener("pointerdown", (event) => {
+        if (event.button !== undefined && event.button !== 0) return;
+        const next = minutesAt(event.clientX);
+        if (next === null) return;
+        const dStart = Math.abs(next - start);
+        const dEnd = Math.abs(next - end);
+        const role = dStart < dEnd ? "start" : dEnd < dStart ? "end" : next < start ? "start" : "end";
+        beginDrag(role, event, true);
+      });
+      track.addEventListener("pointermove", (event) => {
+        if (!activeThumb) return;
+        const next = minutesAt(event.clientX);
+        if (next === null) return;
+        moved = true;
+        if (activeThumb === "start") start = next;
+        else end = next;
+        sync();
+      });
+      const finishDrag = (event) => {
+        if (!activeThumb) return;
+        if (moved) {
+          const next = minutesAt(event.clientX);
+          if (next !== null) {
+            if (activeThumb === "start") start = next;
+            else end = next;
+          }
+        }
+        const shouldCommit = moved;
+        activeThumb = null;
+        moved = false;
+        sync();
+        track.releasePointerCapture?.(event.pointerId);
+        if (shouldCommit) commit();
+      };
+      track.addEventListener("pointerup", finishDrag);
+      track.addEventListener("pointercancel", finishDrag);
+
+      const onKey = (role) => (event) => {
+        if (event.defaultPrevented) return;
+        const step = event.shiftKey ? 60 : 15;
+        let current = role === "start" ? start : end;
+        if (event.key === "ArrowLeft" || event.key === "ArrowDown") current = Math.max(0, current - step);
+        else if (event.key === "ArrowRight" || event.key === "ArrowUp") current = Math.min(1440, current + step);
+        else if (event.key === "Home") current = 0;
+        else if (event.key === "End") current = 1440;
+        else return;
+        event.preventDefault?.();
+        if (role === "start") start = current;
+        else end = current;
+        sync();
+        commit();
+      };
+      startThumb.onkeydown = onKey("start");
+      endThumb.onkeydown = onKey("end");
+
+      sync();
+      row.append(head, track, ticks);
+      return row;
+    }
     /// Shows a greeting schedule on the card being edited at once, and again
     /// once it is saved (or put back, when it could not be).
-    async function saveGreeting(id, state, auto, times) {
+    async function saveGreeting(
+      id,
+      state,
+      auto,
+      times,
+      autoStart = state.schedule?.autoStart ?? null,
+      autoEnd = state.schedule?.autoEnd ?? null,
+    ) {
       const controller = host.controller;
-      const saved = controller.saveGreeting(state, id, auto, times);
+      const saved = controller.saveGreeting(state, id, auto, times, autoStart, autoEnd);
       if (controller.editing === state) host.renderEditing();
       try {
         await saved;

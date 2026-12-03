@@ -547,6 +547,10 @@
 "accounts.say_hi.now" = "Поздороваться сейчас";
 "accounts.say_hi.auto" = "Здороваться автоматически";
 "accounts.say_hi.auto_help" = "Здоровается, как только 5-часовое окно свободно.";
+"accounts.say_hi.during" = "В период";
+"accounts.say_hi.during_help" = "Местное время. Автоприветствие работает только в этом диапазоне; начало позже конца охватывает полночь.";
+"accounts.say_hi.range_start" = "Время начала";
+"accounts.say_hi.range_end" = "Время окончания";
 "accounts.say_hi.times" = "Здороваться ежедневно в";
 "accounts.say_hi.times_help" = "Местное время. Copool должен быть запущен; пропущенное время не наверстывается.";
 "accounts.card.edit" = "Изменить карточку…";

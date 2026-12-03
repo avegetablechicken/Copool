@@ -159,8 +159,11 @@ async fn set_greeting_schedule(
     id: String,
     auto: bool,
     times: Vec<String>,
+    auto_start: Option<String>,
+    auto_end: Option<String>,
 ) -> Result<(), String> {
-    app.set_greeting_schedule(pool, &id, auto, times).await
+    app.set_greeting_schedule(pool, &id, auto, times, auto_start, auto_end)
+        .await
 }
 #[tauri::command]
 async fn proxy_status(app: State<'_, App>, pool: Pool) -> Result<ApiProxyStatus, String> {

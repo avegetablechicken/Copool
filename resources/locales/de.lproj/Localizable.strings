@@ -547,6 +547,10 @@
 "accounts.say_hi.now" = "Jetzt Hallo sagen";
 "accounts.say_hi.auto" = "Automatisch Hallo sagen";
 "accounts.say_hi.auto_help" = "Sagt Hallo, sobald das 5-h-Fenster frei ist.";
+"accounts.say_hi.during" = "Zeitraum";
+"accounts.say_hi.during_help" = "Ortszeit. Automatisches Hallo nur in diesem Zeitraum; Start nach Ende geht über Mitternacht.";
+"accounts.say_hi.range_start" = "Startzeit";
+"accounts.say_hi.range_end" = "Endzeit";
 "accounts.say_hi.times" = "Täglich Hallo sagen um";
 "accounts.say_hi.times_help" = "Ortszeit. Copool muss laufen; verpasste Zeiten werden übersprungen.";
 "accounts.card.edit" = "Karte bearbeiten…";

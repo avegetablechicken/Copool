@@ -1409,6 +1409,91 @@ main > section.page-leaving {
   color: var(--label);
 }
 
+.back-range {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.back-range-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.back-range-value {
+  flex: none;
+  color: var(--secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.back-range-track {
+  position: relative;
+  height: 18px;
+  margin: 0 6px;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+
+.back-range-rail {
+  position: absolute;
+  inset: 7px 0;
+  border-radius: 999px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.back-range-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--accent);
+}
+
+.back-range-thumb {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  background: var(--control);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transform: translate(-50%, -50%);
+  cursor: grab;
+  transition: transform 90ms ease;
+}
+
+.back-range-thumb.start {
+  background: var(--accent);
+  border-color: var(--control);
+}
+
+.back-range-thumb:hover,
+.back-range-thumb.active {
+  z-index: 2;
+  transform: translate(-50%, -50%) scale(1.15);
+}
+
+.back-range-thumb.active {
+  cursor: grabbing;
+}
+
+.back-range-ticks {
+  display: flex;
+  justify-content: space-between;
+  color: var(--tertiary);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
 /* Removal: a group of its own, red, filled once it asks to confirm. */
 .back-remove {
   justify-content: center;

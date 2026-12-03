@@ -547,6 +547,10 @@
 "accounts.say_hi.now" = "Dire bonjour maintenant";
 "accounts.say_hi.auto" = "Dire bonjour automatiquement";
 "accounts.say_hi.auto_help" = "Dit bonjour dès que la fenêtre de 5 h est inactive.";
+"accounts.say_hi.during" = "Pendant";
+"accounts.say_hi.during_help" = "Heure locale. La salutation automatique ne s'exécute que dans cette plage ; un début après la fin traverse minuit.";
+"accounts.say_hi.range_start" = "Heure de début";
+"accounts.say_hi.range_end" = "Heure de fin";
 "accounts.say_hi.times" = "Dire bonjour chaque jour à";
 "accounts.say_hi.times_help" = "Heure locale. Copool doit être ouvert ; les heures manquées sont ignorées.";
 "accounts.card.edit" = "Modifier la carte…";

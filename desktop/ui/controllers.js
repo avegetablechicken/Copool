@@ -761,7 +761,12 @@
       return async () => {
         state.schedule = await schedule;
         if (state.schedule)
-          state.greetingSaved = { auto: state.schedule.auto, times: [...(state.schedule.times || [])] };
+          state.greetingSaved = {
+            auto: state.schedule.auto,
+            times: [...(state.schedule.times || [])],
+            autoStart: state.schedule.autoStart ?? null,
+            autoEnd: state.schedule.autoEnd ?? null,
+          };
         if (generation !== this.turnGeneration) return;
         this.turning = null;
         this.editing = state;
@@ -812,11 +817,23 @@
     /// the draft as it is then, so a later edit is never undone by an
     /// earlier one, and one already sent is not sent again. A save that
     /// fails, with no later edit to save, puts back the schedule saved.
-    saveGreeting(state, id, auto, times) {
-      state.schedule = { ...state.schedule, auto, times };
+    saveGreeting(
+      state,
+      id,
+      auto,
+      times,
+      autoStart = state.schedule?.autoStart ?? null,
+      autoEnd = state.schedule?.autoEnd ?? null,
+    ) {
+      state.schedule = { ...state.schedule, auto, times, autoStart, autoEnd };
       const generation = (state.greetingEdits = (state.greetingEdits ?? 0) + 1);
       const save = async () => {
-        const draft = { auto: state.schedule.auto, times: [...state.schedule.times] };
+        const draft = {
+          auto: state.schedule.auto,
+          times: [...state.schedule.times],
+          autoStart: state.schedule.autoStart ?? null,
+          autoEnd: state.schedule.autoEnd ?? null,
+        };
         if (JSON.stringify(draft) === JSON.stringify(state.greetingSaved)) return;
         try {
           await this.invoke("set_greeting_schedule", { id, ...draft });

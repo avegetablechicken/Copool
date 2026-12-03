@@ -567,6 +567,10 @@
 "accounts.say_hi.now" = "지금 인사하기";
 "accounts.say_hi.auto" = "자동으로 인사하기";
 "accounts.say_hi.auto_help" = "5h 창이 비어 있으면 바로 인사합니다.";
+"accounts.say_hi.during" = "시간대";
+"accounts.say_hi.during_help" = "현지 시간 기준입니다. 이 시간 범위에서만 자동으로 인사하며, 시작이 종료보다 늦으면 자정을 넘깁니다.";
+"accounts.say_hi.range_start" = "시작 시간";
+"accounts.say_hi.range_end" = "종료 시간";
 "accounts.say_hi.times" = "매일 이 시간에 인사";
 "accounts.say_hi.times_help" = "현지 시간 기준입니다. Copool이 실행 중이어야 하며, 지난 시간은 건너뜁니다.";
 "accounts.card.edit" = "카드 편집…";

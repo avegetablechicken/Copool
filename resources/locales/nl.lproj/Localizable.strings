@@ -547,6 +547,10 @@
 "accounts.say_hi.now" = "Nu hallo zeggen";
 "accounts.say_hi.auto" = "Automatisch hallo zeggen";
 "accounts.say_hi.auto_help" = "Zegt hallo zodra het 5u-venster vrij is.";
+"accounts.say_hi.during" = "Tijdens";
+"accounts.say_hi.during_help" = "Lokale tijd. Automatisch hallo zeggen werkt alleen binnen dit bereik; start na einde loopt over middernacht.";
+"accounts.say_hi.range_start" = "Begintijd";
+"accounts.say_hi.range_end" = "Eindtijd";
 "accounts.say_hi.times" = "Dagelijks hallo zeggen om";
 "accounts.say_hi.times_help" = "Lokale tijd. Copool moet actief zijn; gemiste tijden worden overgeslagen.";
 "accounts.card.edit" = "Kaart bewerken…";
