@@ -239,15 +239,20 @@
       return this.persisted.some((p) => p.id === id);
     }
     /// Takes the saved providers. A form being edited keeps its edits,
-    /// taking only its provider's cards.
+    /// taking only its provider's cards. A name is unique only among the
+    /// providers of its kind, so only a draft of the same kind is matched by
+    /// it.
     accept(persisted) {
       this.persisted = persisted;
+      const kind = (p) => p?.kind ?? "sub2api";
       for (const saved of persisted) {
         const name = this.name(saved).trim().toLowerCase();
         const draft = [...this.providers.values()].find(
           (p) =>
             p.id === saved.id ||
-            (name && this.name(p).trim().toLowerCase() === name),
+            (name &&
+              kind(p) === kind(saved) &&
+              this.name(p).trim().toLowerCase() === name),
         );
         if (draft) {
           for (const key of ["cachedAccounts", "importedAccountIDs"])

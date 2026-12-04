@@ -81,6 +81,19 @@ test("A pool's forms are its Sub2api providers', signed in by an administrator",
   }
 });
 
+test("A Sub2api provider named as a CLIProxyAPI one keeps its own form", () => {
+  const providers = new Providers(null, "codex");
+  const cpa = { id: "cpa", kind: "cliproxyapi", name: "Relay", cachedAccounts: [{ id: 1 }] };
+  const sub2api = { id: "s2a", name: "relay", cachedAccounts: [{ id: 2 }] };
+  providers.accept([cpa, sub2api]);
+  assert.deepEqual(providers.forms().map(([key]) => key), ["s2a"]);
+  assert.deepEqual(providers.providers.get("s2a").cachedAccounts, [{ id: 2 }]);
+  // A saved form being edited still takes its cards by id.
+  providers.providers.get("s2a").name = "Renamed";
+  providers.accept([cpa, { ...sub2api, cachedAccounts: [{ id: 3 }] }]);
+  assert.deepEqual(providers.providers.get("s2a").cachedAccounts, [{ id: 3 }]);
+  assert.equal(providers.providers.get("s2a").name, "Renamed");
+});
 test("A CLIProxyAPI form is every pool's: what they share, one API address and key variable, and its key kept", async () => {
   globalThis.crypto ??= require("node:crypto").webcrypto;
   const calls = [];
