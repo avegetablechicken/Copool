@@ -746,6 +746,9 @@ async fn sub2api_failed_quota_never_adds_or_removes_cards_and_recovers() {
 
     // Even a sync must not replace a complete cache with a partial reading:
     // 42's new quota, the disappearance of 43, and discovery of 44 all wait.
+    // A token the server called invalid or revoked is not retried, but the
+    // next refresh logs in anew rather than sending it again.
+    let mut rejected = false;
     for sync in [false, true] {
         for failed_phase in [1, 2, 3, 4, 7, 8, 9, 10, 11] {
             phase.store(failed_phase, SeqCst);
@@ -756,9 +759,10 @@ async fn sub2api_failed_quota_never_adds_or_removes_cards_and_recovers() {
                 .unwrap_err();
             assert_eq!(
                 logins.load(SeqCst) - before_logins,
-                usize::from(failed_phase == 7),
-                "Only a confirmed admin expiry may log in again (phase {failed_phase})"
+                usize::from(failed_phase == 7) + usize::from(rejected),
+                "Only a confirmed admin expiry may log in again at once (phase {failed_phase})"
             );
+            rejected = matches!(failed_phase, 9 | 10);
             let after = named(&app, "my");
             assert_eq!(after.imported_account_ids, baseline.imported_account_ids);
             let mut accounts = after.cached_accounts;

@@ -310,8 +310,15 @@ impl Connection {
                 .map_err(|e| usage::format_reqwest_error(&e))?;
             // Sub2api's admin auth middleware uses this top-level code.
             // Neither INVALID_TOKEN/TOKEN_REVOKED nor an upstream's nested
-            // error.code = token_expired means this login has expired.
-            if value["code"].as_str() != Some("TOKEN_EXPIRED") || retried {
+            // error.code = token_expired means this login has expired. The
+            // middleware's INVALID_TOKEN/TOKEN_REVOKED still mean the server
+            // will never take this token again: the next call logs in anew,
+            // as a cached login may have no expiry to end it.
+            let code = value["code"].as_str();
+            if code != Some("TOKEN_EXPIRED") || retried {
+                if matches!(code, Some("INVALID_TOKEN" | "TOKEN_REVOKED")) {
+                    self.forget_token(&token);
+                }
                 return Err(response_error(status, &value));
             }
             self.forget_token(&token);
