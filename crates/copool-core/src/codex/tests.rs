@@ -990,28 +990,28 @@ fn a_codex_provider_reuses_the_configs_provider_at_its_gateway_else_one_is_writt
     let named = relay("", "");
     let own = defined("relay", "https://other.example.com/v1");
     assert_eq!(
-        target(&[own.clone()], &named),
+        target(&[own.clone()], None, &named),
         Ok(Target::Reused(own.clone()))
     );
-    assert!(target(&[], &named).is_err());
+    assert!(target(&[], None, &named).is_err());
     let address = relay("address", root);
     let mine = defined("mine", "https://relay.example.com/v1/");
     assert_eq!(
-        target(&[mine.clone()], &address),
+        target(&[mine.clone()], None, &address),
         Ok(Target::Reused(mine.clone()))
     );
     let bare = defined("bare", root);
     assert_eq!(
-        target(&[bare.clone()], &address),
+        target(&[bare.clone()], None, &address),
         Ok(Target::Reused(bare.clone()))
     );
     let at_gateway = defined("Relay", root);
     assert_eq!(
-        target(&[mine.clone(), at_gateway.clone()], &address),
+        target(&[mine.clone(), at_gateway.clone()], None, &address),
         Ok(Target::Reused(at_gateway))
     );
     assert_eq!(
-        target(&[mine.clone(), bare], &address),
+        target(&[mine.clone(), bare], None, &address),
         Err(PROVIDER_AMBIGUOUS.to_owned())
     );
     // One at its gateway with another key is another provider's: its own
@@ -1019,13 +1019,13 @@ fn a_codex_provider_reuses_the_configs_provider_at_its_gateway_else_one_is_writt
     let mut other_key = address.clone();
     other_key.api_key_variable = "TEAM_KEY".into();
     assert!(matches!(
-        target(&[mine.clone()], &other_key),
+        target(&[mine.clone()], None, &other_key),
         Ok(Target::Written(d)) if d.env_key.as_deref() == Some("TEAM_KEY")
     ));
     // None at its gateway: written under its name, unless one of the user's
     // has the name, or the name is the official provider's.
     assert_eq!(
-        target(&[], &address),
+        target(&[], None, &address),
         Ok(Target::Written(config::Definition {
             id: "Relay".into(),
             base_url: Some(format!("{root}/v1")),
@@ -1034,10 +1034,27 @@ fn a_codex_provider_reuses_the_configs_provider_at_its_gateway_else_one_is_writt
             requires_openai_auth: None,
         }))
     );
-    assert_eq!(target(&[own], &address), Err(PROVIDER_CONFLICT.to_owned()));
+    assert_eq!(
+        target(&[own.clone()], None, &address),
+        Err(PROVIDER_CONFLICT.to_owned())
+    );
+    // Unless it is the one Copool wrote, as it wrote it: Copool's own.
+    assert!(matches!(
+        target(&[own.clone()], Some(&own), &address),
+        Ok(Target::Written(d)) if d.base_url.as_deref() == Some(&*format!("{root}/v1"))
+    ));
+    let mut edited = own.clone();
+    edited.env_key = Some("OTHER".into());
+    assert_eq!(
+        target(&[edited], Some(&own), &address),
+        Err(PROVIDER_CONFLICT.to_owned())
+    );
     let mut official = address.clone();
     official.name = "OpenAI".into();
-    assert_eq!(target(&[], &official), Err(PROVIDER_CONFLICT.to_owned()));
+    assert_eq!(
+        target(&[], None, &official),
+        Err(PROVIDER_CONFLICT.to_owned())
+    );
     // A CLIProxyAPI record kept from before Codex's were given by their
     // address, nor their address shared, is given its management site's
     // server and the variable every pool's form gives.
@@ -1048,7 +1065,7 @@ fn a_codex_provider_reuses_the_configs_provider_at_its_gateway_else_one_is_writt
     shared.admin_base_url = "http://127.0.0.1:8317/v8/management".into();
     shared.apply(&mut kept);
     assert!(matches!(
-        target(&[], &kept),
+        target(&[], None, &kept),
         Ok(Target::Written(d)) if d.base_url.as_deref() == Some("http://127.0.0.1:8317/v1")
             && d.env_key.as_deref() == Some("CLIPROXYAPI_API_KEY")
     ));
@@ -1057,11 +1074,11 @@ fn a_codex_provider_reuses_the_configs_provider_at_its_gateway_else_one_is_writt
     kept.base_url = "http://127.0.01:8317".into();
     let mut own = defined("localCPA", "http://127.0.0.1:8317/v1");
     own.env_key = Some("CLIPROXYAPI_API_KEY".into());
-    assert_eq!(target(&[own.clone()], &kept), Ok(Target::Reused(own)));
+    assert_eq!(target(&[own.clone()], None, &kept), Ok(Target::Reused(own)));
     let mut named = address.clone();
     named.base_url = "HTTPS://Relay.Example.com:443".into();
     let at = defined("at", "https://relay.example.com/v1");
-    assert_eq!(target(&[at.clone()], &named), Ok(Target::Reused(at)));
+    assert_eq!(target(&[at.clone()], None, &named), Ok(Target::Reused(at)));
 }
 
 /// A switch to a card of a provider given by its address writes its model
@@ -1129,7 +1146,33 @@ async fn a_provider_given_by_its_address_is_written_and_removed_with_its_switch(
     );
     // Again: the one written is reused, and still Copool's.
     f.app.switch_account(Pool::Codex, &card).await.unwrap();
-    assert_eq!(f.app.codex_load().unwrap().written_provider, Some(written));
+    assert_eq!(
+        f.app.codex_load().unwrap().written_provider,
+        Some(written.clone())
+    );
+    // Its address changed, the one Copool wrote is still Copool's to write
+    // over, never the user's own of its name, and Codex is still on it.
+    f.app
+        .save_provider(
+            Pool::Codex,
+            json!({"id": id, "name": "Relay", "mode": "address", "baseURL": "https://moved.example.com",
+                "apiKeyVariable": "COPOOL_TEST_RELAY_KEY", "username": "admin", "password": ""}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(f.app.codex_provider_in_use().unwrap(), Some(id.clone()));
+    f.app.switch_account(Pool::Codex, &card).await.unwrap();
+    let moved = config::definitions(&config)
+        .into_iter()
+        .find(|d| d.id == "Relay")
+        .unwrap();
+    assert_eq!(
+        moved.base_url.as_deref(),
+        Some("https://moved.example.com/v1")
+    );
+    assert_eq!(config::resolve_path(&config).id, "Relay");
+    assert_eq!(f.app.codex_load().unwrap().written_provider, Some(moved));
+    assert_eq!(f.app.codex_provider_in_use().unwrap(), Some(id.clone()));
     // An account's switch takes it away.
     let login = Fixture::login("alice", "access-alice", now_unix_seconds() + 3600);
     f.app

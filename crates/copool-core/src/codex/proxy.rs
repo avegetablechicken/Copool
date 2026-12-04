@@ -189,12 +189,10 @@ impl Application {
         if let Some(provider) = auth.get("copoolProvider") {
             let provider = self.codex_proxy_provider(provider)?;
             // Codex is on a provider Copool would write only once written.
-            return Ok(
-                match super::sub2api::target(&self.provider_definitions(), &provider)? {
-                    super::sub2api::Target::Reused(d) => !d.id.eq_ignore_ascii_case(&config.id),
-                    super::sub2api::Target::Written(_) => true,
-                },
-            );
+            return Ok(match self.codex_target(&provider)? {
+                super::sub2api::Target::Reused(d) => !d.id.eq_ignore_ascii_case(&config.id),
+                super::sub2api::Target::Written(_) => true,
+            });
         }
         let store = self.codex_load()?;
         let Some(account) = store.accounts.iter().find(|a| a.id == id) else {

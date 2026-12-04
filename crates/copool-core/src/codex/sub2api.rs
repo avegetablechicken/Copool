@@ -78,8 +78,14 @@ impl Target {
 /// given by its address reuses the provider at its gateway sending the key
 /// its variable holds (one of its name first, should there be more), else
 /// is the one Copool writes under its name, which may not be the user's
-/// own. Never the official one.
-pub(crate) fn target(defs: &[Definition], p: &Provider) -> Result<Target> {
+/// own: the one Copool wrote (`written`), unchanged, is its own to write
+/// over, as the provider's address or key variable changed. Never the
+/// official one.
+pub(crate) fn target(
+    defs: &[Definition],
+    written: Option<&Definition>,
+    p: &Provider,
+) -> Result<Target> {
     let named = |d: &Definition| !d.is_official() && d.id.eq_ignore_ascii_case(&p.name);
     if !p.by_address() {
         return defs
@@ -105,7 +111,11 @@ pub(crate) fn target(defs: &[Definition], p: &Provider) -> Result<Target> {
         })
         .collect();
     match at_gateway.as_slice() {
-        [] if p.name.eq_ignore_ascii_case("openai") || defs.iter().any(named) => {
+        [] if p.name.eq_ignore_ascii_case("openai")
+            || defs
+                .iter()
+                .any(|d| named(d) && !written.is_some_and(|w| config::is_written(d, w))) =>
+        {
             Err(PROVIDER_CONFLICT.into())
         }
         [] => Ok(Target::Written(Definition {
@@ -138,21 +148,31 @@ impl Application {
     pub fn provider_definitions(&self) -> Vec<config::Definition> {
         config::definitions(&self.codex_config_path())
     }
+    /// The `config.toml` provider Codex is sent to for a provider (`target`),
+    /// given the configuration and the provider Copool wrote.
+    pub(crate) fn codex_target(&self, p: &Provider) -> Result<Target> {
+        let written = self.codex_load()?.written_provider;
+        target(&self.provider_definitions(), written.as_ref(), p)
+    }
     /// The id of the Codex provider Codex uses: the one whose `config.toml`
-    /// provider (`target`) it selects, unless that is the official one.
+    /// provider (`target`) it selects, unless that is the official one; or
+    /// whose provider Copool would write over the one it wrote, which Codex
+    /// selects, once its address or key variable changed.
     pub(crate) fn codex_provider_in_use(&self) -> Result<Option<String>> {
         let selected = config::resolve_path(&self.codex_config_path());
         if selected.is_official() {
             return Ok(None);
         }
         let defs = self.provider_definitions();
+        let written = self.codex_load()?.written_provider;
         // The registry's providers, as their cards are named: a CLIProxyAPI
         // record its server no longer lists is none of them.
         Ok(self
             .codex_listed_providers()?
             .into_iter()
             .find(|p| {
-                matches!(target(&defs, p), Ok(Target::Reused(d)) if d.id.eq_ignore_ascii_case(&selected.id))
+                target(&defs, written.as_ref(), p)
+                    .is_ok_and(|t| t.definition().id.eq_ignore_ascii_case(&selected.id))
             })
             .map(|p| p.record.id))
     }
@@ -171,8 +191,7 @@ impl Application {
     /// key variable exported, without holding `codex_config`. Returns the
     /// verified variable name when one was checked.
     pub(crate) async fn codex_verify_provider_key(&self, p: &Provider) -> Result<Option<String>> {
-        let target = target(&self.provider_definitions(), p)?;
-        let Target::Written(definition) = target else {
+        let Target::Written(definition) = self.codex_target(p)? else {
             return Ok(None);
         };
         let env_key = definition.env_key.clone();
@@ -203,7 +222,8 @@ impl Application {
         verified_key: Option<&str>,
     ) -> Result<()> {
         let path = self.codex_config_path();
-        let target = target(&self.provider_definitions(), p)?;
+        let written = self.codex_load()?.written_provider;
+        let target = target(&self.provider_definitions(), written.as_ref(), p)?;
         if let Target::Written(definition) = &target {
             let already_verified =
                 verified_key.is_some_and(|key| definition.env_key.as_deref() == Some(key));
@@ -212,7 +232,6 @@ impl Application {
             }
         }
         let raw = config::read(&path)?;
-        let written = self.codex_load()?.written_provider;
         let selected = target.definition();
         let mut text = match &written {
             Some(w) if !w.id.eq_ignore_ascii_case(&selected.id) => config::without_table(&raw, w)?,
@@ -447,11 +466,7 @@ impl Adapter for ProviderAdapter<'_> {
             });
         }
         // Without a gateway, only an admin API override reaches Sub2api.
-        let gateway = match target(&self.0.provider_definitions(), p)?
-            .definition()
-            .base_url
-            .clone()
-        {
+        let gateway = match self.0.codex_target(p)?.definition().base_url.clone() {
             Some(gateway) => gateway,
             None if !p.admin_base_url.is_empty() => String::new(),
             None => return Err(sub2api::PROVIDER_NOT_FOUND.into()),

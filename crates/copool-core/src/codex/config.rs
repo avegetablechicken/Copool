@@ -372,15 +372,20 @@ pub fn with_table(raw: &str, definition: &Definition) -> Result<String, String> 
 /// The configuration without the model provider table Copool wrote
 /// (`written`), unless it was edited since: its gateway or key variable is
 /// not the one written.
+/// Whether a `config.toml` provider is the one Copool wrote (`written`),
+/// as Copool wrote it: of its name, gateway and key variable.
+pub fn is_written(current: &Definition, written: &Definition) -> bool {
+    current.id.eq_ignore_ascii_case(&written.id)
+        && current.base_url
+            == written
+                .base_url
+                .as_deref()
+                .map(|s| s.trim_matches('/').to_owned())
+        && current.env_key == written.env_key
+}
 pub fn without_table(raw: &str, written: &Definition) -> Result<String, String> {
     let mut doc = raw.parse::<DocumentMut>().map_err(|e| e.to_string())?;
-    let current = definition(&doc, &written.id);
-    let unchanged = current.base_url
-        == written
-            .base_url
-            .as_deref()
-            .map(|s| s.trim_matches('/').to_owned())
-        && current.env_key == written.env_key;
+    let unchanged = is_written(&definition(&doc, &written.id), written);
     let Some(providers) = doc
         .get_mut("model_providers")
         .and_then(Item::as_table_like_mut)

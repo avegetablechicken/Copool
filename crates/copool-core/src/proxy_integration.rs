@@ -249,6 +249,7 @@ pub(crate) fn candidates_with_keys(
     crate::cliproxyapi::shared::apply_all(&shared, &mut providers);
     let config = paths.codex_auth.with_file_name("config.toml");
     let defs = config::definitions(&config);
+    let written = crate::codex::load(paths)?.written_provider;
     let current = config::resolve_path(&config);
     // The provider Codex uses is preferred, as its login is, unless the
     // proxy only hosts the API.
@@ -259,7 +260,7 @@ pub(crate) fn candidates_with_keys(
     // Each provider by the `config.toml` provider Codex is sent to for it,
     // the one Copool would write as well.
     for provider in providers {
-        let Ok(target) = crate::codex::target(&defs, &provider) else {
+        let Ok(target) = crate::codex::target(&defs, written.as_ref(), &provider) else {
             continue;
         };
         let def = target.definition();
