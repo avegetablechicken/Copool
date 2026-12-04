@@ -111,37 +111,35 @@ impl GreetingSchedule {
         day: &str,
         time: &str,
     ) -> (Option<i64>, bool) {
-        if account
-            .usage
-            .as_ref()
-            .is_some_and(|u| greeting_pools(u, now).all(|(_, exhausted)| exhausted))
-        {
-            return (None, false);
-        }
         // The earliest of its five-hour windows whose weekly/monthly quota is
-        // not full. An Antigravity window without a reset is idle now, each
-        // time it is: it reports none until a hi starts it, never the reset it
-        // last had.
+        // not full and that is idle now. An Antigravity window without a reset
+        // is idle now, each time it is: it reports none until a hi starts it,
+        // never the reset it last had.
         let idle = if pool == Pool::Antigravity { now } else { 0 };
-        let reset = account.usage.as_ref().and_then(|u| {
-            greeting_pools(u, now)
-                .filter(|(_, exhausted)| !exhausted)
-                .map(|(five, _)| five.and_then(|w| w.reset_at).unwrap_or(idle))
-                .min()
-        });
         let offset = account
             .usage
             .as_ref()
             .and_then(|u| u.five_hour.as_ref())
             .and_then(|w| w.clock_offset_seconds)
             .unwrap_or(0);
-        let auto = reset.filter(|reset| {
-            self.auto
-                && self.in_auto_range(time)
-                && *reset <= now.saturating_add(offset)
-                && self.last_auto.is_none_or(|last| *reset > last)
-                && now >= self.retry_after
-        });
+        let Some(reset) = account
+            .usage
+            .as_ref()
+            .and_then(|u| {
+                greeting_pools(u, now)
+                    .filter(|(_, exhausted)| !exhausted)
+                    .map(|(five, _)| five.and_then(|w| w.reset_at).unwrap_or(idle))
+                    .min()
+            })
+            .filter(|reset| *reset <= now.saturating_add(offset))
+        else {
+            return (None, false);
+        };
+        let auto = (self.auto
+            && self.in_auto_range(time)
+            && self.last_auto.is_none_or(|last| reset > last)
+            && now >= self.retry_after)
+            .then_some(reset);
         (auto, self.timed_pending(day, time))
     }
     /// Whether `time` (UTC HH:MM) falls within the configured auto-greet range.
@@ -322,6 +320,7 @@ impl Application {
         let mut tasks = tokio::task::JoinSet::new();
         let mut running = std::collections::BTreeSet::new();
         let mut auto_checked: [Option<std::time::Instant>; Pool::ALL.len()] = Default::default();
+        let mut timed_minute: [Option<String>; Pool::ALL.len()] = Default::default();
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -335,19 +334,23 @@ impl Application {
                         self.load_greetings().unwrap_or_default()
                     };
                     for pool in Pool::ALL {
-                        // Cards are read for a daily time as it comes, and
-                        // for automatic greetings every `AUTO_CHECK`.
+                        // Cards are read as soon as a daily time arrives, and
+                        // otherwise every `AUTO_CHECK` while auto or a skipped
+                        // daily time is pending.
                         let clock = Utc::now();
+                        let minute = clock.format("%H:%M").to_string();
                         let (timed, auto) = pending(
                             &enabled,
                             pool,
                             &clock.format("%Y-%m-%d").to_string(),
-                            &clock.format("%H:%M").to_string(),
+                            &minute,
                         );
                         let checked = &mut auto_checked[pool as usize];
-                        let auto = auto && checked.is_none_or(|at| at.elapsed() >= AUTO_CHECK);
-                        if !timed && !auto { continue; }
-                        if auto { *checked = Some(std::time::Instant::now()); }
+                        let fresh_timed = timed && timed_minute[pool as usize].as_deref() != Some(minute.as_str());
+                        let periodic = (auto || timed) && checked.is_none_or(|at| at.elapsed() >= AUTO_CHECK);
+                        if !fresh_timed && !periodic { continue; }
+                        if fresh_timed { timed_minute[pool as usize] = Some(minute); }
+                        *checked = Some(std::time::Instant::now());
                         let accounts = self.accounts(pool).await;
                         let Ok(accounts) = accounts else { continue };
                         let now = Utc::now();
@@ -506,10 +509,12 @@ mod tests {
             )
             .unwrap(),
         );
+        // Five-hour window is still active (resetAt = 101 > now = 100): neither auto nor daily fires.
         assert_eq!(
             s.due(Pool::Codex, &account, 100, "2026-01-01", "08:00"),
-            (None, true)
+            (None, false)
         );
+        // Once the five-hour window resets (now = 101 >= resetAt = 101), both auto and daily can fire.
         assert_eq!(
             s.due(Pool::Codex, &account, 101, "2026-01-01", "08:00"),
             (Some(101), true)
@@ -633,7 +638,7 @@ mod tests {
             serde_json::json!({"usedPercent": 100, "windowSeconds": 604800, "resetAt": 900});
         let ok_week =
             serde_json::json!({"usedPercent": 40, "windowSeconds": 604800, "resetAt": 900});
-        // Primary idle + full weekly, third-party active + ok weekly: auto does not fire for primary, timed still can.
+        // Primary idle + full weekly, third-party active + ok weekly: no idle pool with remaining weekly quota.
         account.usage = Some(
             serde_json::from_value(serde_json::json!({
                 "fiveHour": idle,
@@ -646,7 +651,7 @@ mod tests {
         );
         assert_eq!(
             schedule.due(Pool::Antigravity, &account, 200, "2026-12-03", "07:00"),
-            (None, true)
+            (None, false)
         );
         // Third-party idle + ok weekly: auto fires for third-party.
         account.usage = Some(
@@ -893,6 +898,51 @@ mod tests {
         assert_eq!(
             pending(&schedules, Pool::Codex, "2026-01-01", "02:00"),
             (false, true)
+        );
+    }
+    #[test]
+    fn daily_greet_skips_when_five_hour_window_is_active() {
+        let stored: crate::models::StoredAccount = serde_json::from_value(serde_json::json!({
+            "id":"test", "label":"test", "accountId":"test", "addedAt":0, "updatedAt":0, "authJson":{}
+        }))
+        .unwrap();
+        let mut account = stored.to_summary(None);
+        let schedule = GreetingSchedule {
+            auto: false,
+            times: vec!["06:00".into(), "07:00".into()],
+            ..Default::default()
+        };
+
+        // Without usage, daily greet does not fire.
+        assert_eq!(
+            schedule.due(Pool::Claude, &account, 1_000, "2026-12-04", "06:00"),
+            (None, false)
+        );
+
+        // At 06:00 with idle 5h window: fires.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "fiveHour": {"usedPercent": 0, "windowSeconds": 18000},
+                "fetchedAt": 1_000
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            schedule.due(Pool::Claude, &account, 1_000, "2026-12-04", "06:00"),
+            (None, true)
+        );
+
+        // At 07:00, the 5h window started at 06:00 is still active (resets at 11:00): skips.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "fiveHour": {"usedPercent": 2, "windowSeconds": 18000, "resetAt": 19_000},
+                "fetchedAt": 4_600
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            schedule.due(Pool::Claude, &account, 4_600, "2026-12-04", "07:00"),
+            (None, false)
         );
     }
 }
