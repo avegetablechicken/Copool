@@ -114,8 +114,11 @@ impl GreetingSchedule {
         // The earliest of its five-hour windows whose weekly/monthly quota is
         // not full and that is idle now. An Antigravity window without a reset
         // is idle now, each time it is: it reports none until a hi starts it,
-        // never the reset it last had.
-        let idle = if pool == Pool::Antigravity { now } else { 0 };
+        // never the reset it last had. An Antigravity pool reporting no
+        // five-hour window has none a hi could start (`hello_targets` leaves
+        // it out), so it is never idle.
+        let antigravity = pool == Pool::Antigravity;
+        let idle = if antigravity { now } else { 0 };
         let offset = account
             .usage
             .as_ref()
@@ -127,7 +130,7 @@ impl GreetingSchedule {
             .as_ref()
             .and_then(|u| {
                 greeting_pools(u, now)
-                    .filter(|(_, exhausted)| !exhausted)
+                    .filter(|(five, exhausted)| !exhausted && (five.is_some() || !antigravity))
                     .map(|(five, _)| five.and_then(|w| w.reset_at).unwrap_or(idle))
                     .min()
             })
@@ -464,6 +467,18 @@ mod tests {
             s.due(Pool::Antigravity, &account, 300, "d", "t"),
             (None, false)
         );
+        assert_eq!(
+            s.due(Pool::Antigravity, &account, 400, "d", "t"),
+            (Some(400), false)
+        );
+        // A pool reporting no five-hour window has none a hi could start: it
+        // is never idle, nor due over and over.
+        account.usage = Some(usage(serde_json::Value::Null, active.clone()));
+        assert_eq!(
+            s.due(Pool::Antigravity, &account, 400, "d", "t"),
+            (None, false)
+        );
+        account.usage = Some(usage(serde_json::Value::Null, idle.clone()));
         assert_eq!(
             s.due(Pool::Antigravity, &account, 400, "d", "t"),
             (Some(400), false)
