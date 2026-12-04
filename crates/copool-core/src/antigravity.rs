@@ -822,9 +822,13 @@ pub(crate) fn hello_targets(
     only: Option<bool>,
     now: i64,
 ) -> Result<Vec<String>> {
-    // Idle: no reset to come, as the windows read; all without usage yet.
-    let idle = |window: Option<&crate::models::UsageWindow>| {
-        usage.is_none() || window.is_some_and(|w| w.reset_at.is_none_or(|r| r <= now))
+    // Idle and not weekly-exhausted: no reset to come and weekly quota not full,
+    // as the cached usage reads; all without usage yet.
+    let available = |five: Option<&crate::models::UsageWindow>,
+                     week: Option<&crate::models::UsageWindow>| {
+        usage.is_none()
+            || (five.is_some_and(|w| w.reset_at.is_none_or(|r| r <= now))
+                && !week.is_some_and(|w| crate::greetings::window_exhausted(w, now)))
     };
     let offered = (gemini.is_some(), third_party.is_some());
     let targets: Vec<String> = match only {
@@ -834,15 +838,21 @@ pub(crate) fn hello_targets(
             let mut targets: Vec<String> = [
                 (
                     gemini.clone(),
-                    idle(usage.and_then(|u| u.five_hour.as_ref())),
+                    available(
+                        usage.and_then(|u| u.five_hour.as_ref()),
+                        usage.and_then(|u| u.one_week.as_ref()),
+                    ),
                 ),
                 (
                     third_party,
-                    idle(usage.and_then(|u| u.third_party_five_hour.as_ref())),
+                    available(
+                        usage.and_then(|u| u.third_party_five_hour.as_ref()),
+                        usage.and_then(|u| u.third_party_one_week.as_ref()),
+                    ),
                 ),
             ]
             .into_iter()
-            .filter_map(|(model, idle)| model.filter(|_| idle))
+            .filter_map(|(model, ok)| model.filter(|_| ok))
             .collect();
             if targets.is_empty() {
                 targets.extend(gemini);

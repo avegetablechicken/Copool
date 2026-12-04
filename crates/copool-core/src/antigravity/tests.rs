@@ -1215,6 +1215,17 @@ fn a_hi_asks_the_models_of_its_idle_windows() {
     ));
     rolling.third_party_five_hour = rolling.five_hour.clone();
     assert_eq!(targets(Some(&rolling), None), ["gemini", "claude"]);
+    // Weekly-exhausted pool is skipped for unpinned greetings even if its 5h window is idle.
+    let mut weekly_full = usage(None, None);
+    weekly_full.one_week = Some(crate::models::UsageWindow {
+        used_percent: 100.0,
+        window_seconds: 604_800,
+        reset_at: Some(500),
+        clock_offset_seconds: None,
+    });
+    assert_eq!(targets(Some(&weekly_full), None), ["claude"]);
+    // Explicit single-pool greet now still targets the requested pool.
+    assert_eq!(targets(Some(&weekly_full), Some(false)), ["gemini"]);
 }
 
 #[tokio::test]

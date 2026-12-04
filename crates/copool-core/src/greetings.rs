@@ -174,7 +174,7 @@ impl GreetingSchedule {
     }
 }
 /// Whether a usage window is full and has not reached its reset yet.
-fn window_exhausted(window: &crate::models::UsageWindow, now: i64) -> bool {
+pub(crate) fn window_exhausted(window: &crate::models::UsageWindow, now: i64) -> bool {
     if window.used_percent < 100.0 {
         return false;
     }
