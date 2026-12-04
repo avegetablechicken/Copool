@@ -26,6 +26,9 @@ flate2 = "1"
 toml_edit = "0.25"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
+# Greeting times are wall-clock times of the zone they were set in.
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
+iana-time-zone = "0.1"
 
 # Claude Code's refresh lock: the host name, and whether a PID is gone.
 [target.'cfg(unix)'.dependencies]

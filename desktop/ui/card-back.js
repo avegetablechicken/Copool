@@ -31,8 +31,6 @@
     const { el, button } = host;
     const tr = (...args) => host.tr(...args);
     const timers = host.timers ?? globalThis;
-    const timezoneOffset = () =>
-      typeof host.timezoneOffset === "function" ? host.timezoneOffset() : new Date().getTimezoneOffset();
     /// The shared account proxy a blank proxy uses, when one is set; a
     /// Sub2api provider's never does.
     function sharedProxy(owner) {
@@ -257,18 +255,18 @@
       dailyLabel.title = tr("accounts.say_hi.times_help");
       if (schedule.lastError) dailyLabel.append(el("span", "back-note error", schedule.lastError));
       const times = el("div", "back-times");
-      for (const entry of P.localGreetingTimes(schedule.times, timezoneOffset())) {
-        const chip = el("span", "back-time", entry.local);
+      for (const time of schedule.times) {
+        const chip = el("span", "back-time", time);
         const remove = button("", "close", "back-time-remove", () =>
           saveGreeting(
             account.id,
             state,
             state.schedule.auto,
-            P.withoutGreetingTime(state.schedule.times, entry.utc),
+            P.withoutGreetingTime(state.schedule.times, time),
           ),
         );
         remove.title = tr("accounts.say_hi.remove");
-        remove.setAttribute("aria-label", `${tr("accounts.say_hi.remove")} ${entry.local}`);
+        remove.setAttribute("aria-label", `${tr("accounts.say_hi.remove")} ${time}`);
         chip.append(remove);
         times.append(chip);
       }
@@ -283,8 +281,7 @@
         const commit = () => {
           if (!input.isConnected || state.adding === null) return;
           state.adding = null;
-          const utcTime = P.localTimeToUtc(input.value, timezoneOffset());
-          const times = utcTime ? P.withGreetingTime(state.schedule.times, utcTime) : null;
+          const times = P.withGreetingTime(state.schedule.times, input.value);
           if (times) saveGreeting(account.id, state, state.schedule.auto, times);
           else host.renderEditing();
         };
@@ -321,14 +318,10 @@
       section.group.append(daily);
       return section;
     }
-    /// 24-hour range bar for Auto greet, in system local time (stored as UTC).
-    /// Start may be placed after end to span across midnight.
+    /// 24-hour range bar for Auto greet, on the system's clock. Start may be
+    /// placed after end to span across midnight.
     function autoRangeRow(account, state) {
-      const range = P.greetingRangeFromUtc(
-        state.schedule.autoStart,
-        state.schedule.autoEnd,
-        timezoneOffset(),
-      );
+      const range = P.greetingRange(state.schedule.autoStart, state.schedule.autoEnd);
       let start = range.start;
       let end = range.end;
       let activeThumb = null;
@@ -401,7 +394,7 @@
       };
 
       const commit = () => {
-        const { autoStart, autoEnd } = P.greetingRangeToUtc(start, end, timezoneOffset());
+        const { autoStart, autoEnd } = P.greetingRangeTimes(start, end);
         saveGreeting(account.id, state, state.schedule.auto, state.schedule.times, autoStart, autoEnd);
       };
 

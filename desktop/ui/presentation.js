@@ -814,40 +814,22 @@
     const m = ((rounded % 1440) + 1440) % 1440;
     return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
   }
-  function localTimeToUtc(time, offsetMinutes = new Date().getTimezoneOffset()) {
-    const m = parseGreetingMinutes(time, false);
-    return m === null ? null : formatGreetingMinutes(m + offsetMinutes);
-  }
-  function utcTimeToLocal(time, offsetMinutes = new Date().getTimezoneOffset()) {
-    const m = parseGreetingMinutes(time, false);
-    return m === null ? null : formatGreetingMinutes(m - offsetMinutes);
-  }
-  /// Stored UTC daily times mapped to system-local HH:MM, sorted in local order.
-  function localGreetingTimes(utcTimes, offsetMinutes = new Date().getTimezoneOffset()) {
-    return (utcTimes || [])
-      .map((utc) => ({ utc, local: utcTimeToLocal(utc, offsetMinutes) }))
-      .filter((entry) => entry.local !== null)
-      .sort((a, b) => a.local.localeCompare(b.local));
-  }
-  /// Stored UTC auto-greet range converted to local minutes (0..1440).
-  function greetingRangeFromUtc(autoStart, autoEnd, offsetMinutes = new Date().getTimezoneOffset()) {
+  /// The stored auto-greet range as minutes (0..1440) on the system's clock;
+  /// all day when unset.
+  function greetingRange(autoStart, autoEnd) {
     const sm = parseGreetingMinutes(autoStart, true);
     const em = parseGreetingMinutes(autoEnd, true);
     if (sm === null || em === null || sm % 1440 === em % 1440) return { start: 0, end: 1440 };
-    const start = (((sm - offsetMinutes) % 1440) + 1440) % 1440;
-    let end = (((em - offsetMinutes) % 1440) + 1440) % 1440;
-    if (end === 0 && start > 0) end = 1440;
+    const start = sm % 1440;
+    const end = em % 1440 === 0 && start > 0 ? 1440 : em % 1440;
     return { start, end };
   }
-  /// Local minutes (0..1440) converted to stored UTC HH:MM (or null/null for full day).
-  function greetingRangeToUtc(start, end, offsetMinutes = new Date().getTimezoneOffset()) {
+  /// Minutes (0..1440) as the stored range's HH:MM, or null/null for all day.
+  function greetingRangeTimes(start, end) {
     const sm = ((Math.round(start) % 1440) + 1440) % 1440;
     const em = ((Math.round(end) % 1440) + 1440) % 1440;
     if (sm === em) return { autoStart: null, autoEnd: null };
-    return {
-      autoStart: formatGreetingMinutes(sm + offsetMinutes),
-      autoEnd: formatGreetingMinutes(em + offsetMinutes),
-    };
+    return { autoStart: formatGreetingMinutes(sm), autoEnd: formatGreetingMinutes(em) };
   }
   function snapGreetingMinutes(ratio, step = 15) {
     const clamped = Math.max(0, Math.min(1, ratio));
@@ -984,11 +966,8 @@
     themeAttributes,
     parseGreetingMinutes,
     formatGreetingMinutes,
-    localTimeToUtc,
-    utcTimeToLocal,
-    localGreetingTimes,
-    greetingRangeFromUtc,
-    greetingRangeToUtc,
+    greetingRange,
+    greetingRangeTimes,
     snapGreetingMinutes,
     greetingRangeSegments,
     greetingRangeLabel,

@@ -1,6 +1,7 @@
 //! Persistent, per-account greetings. Timers belong to the service, not the webview.
 use crate::{persistence::write_json, provider_registry::Kind, AccountSummary, Application, Pool};
-use chrono::{Local, Utc};
+use chrono::{DateTime, Local, TimeZone, Utc};
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -15,7 +16,10 @@ pub struct GreetingSchedule {
     pub auto_end: Option<String>,
     pub times: Vec<String>,
     pub last_error: Option<String>,
-    utc: bool,
+    /// The IANA zone its times and range are wall-clock times of: the
+    /// system's when they were set. Without one, the system's now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time_zone: Option<String>,
     last_auto: Option<i64>,
     retry_after: i64,
     last_times: BTreeMap<String, String>,
@@ -45,10 +49,36 @@ fn format_hhmm(minutes: u16) -> String {
     let m = minutes % 1440;
     format!("{:02}:{:02}", m / 60, m % 60)
 }
-fn shift_hhmm(time: &str, delta_minutes: i32) -> Option<String> {
-    let m = parse_hhmm(time, true).ok()? as i32;
-    let shifted = (m + delta_minutes).rem_euclid(1440) as u16;
-    Some(format_hhmm(shifted))
+/// The system's IANA time zone, when it names one.
+fn system_zone() -> Option<String> {
+    iana_time_zone::get_timezone()
+        .ok()
+        .filter(|zone| zone.parse::<Tz>().is_ok())
+}
+/// The date and HH:MM of a moment on a zone's wall clock.
+fn wall<Z: TimeZone>(at: DateTime<Z>) -> (String, String)
+where
+    Z::Offset: std::fmt::Display,
+{
+    (
+        at.format("%Y-%m-%d").to_string(),
+        at.format("%H:%M").to_string(),
+    )
+}
+/// A zone's HH:MM today (24:00 its next midnight) on `to`'s wall clock; in
+/// a gap the clocks skipped, the moment they skipped to.
+fn convert_hhmm<Z: TimeZone>(time: &str, from: Tz, to: &Z, now: DateTime<Utc>) -> Option<String>
+where
+    Z::Offset: std::fmt::Display,
+{
+    let minutes = i64::from(parse_hhmm(time, true).ok()?);
+    let midnight = now.with_timezone(&from).date_naive().and_hms_opt(0, 0, 0)?;
+    let naive = midnight + chrono::Duration::minutes(minutes);
+    let at = from.from_local_datetime(&naive).earliest().or_else(|| {
+        from.from_local_datetime(&(naive + chrono::Duration::hours(1)))
+            .earliest()
+    })?;
+    Some(wall(at.with_timezone(to)).1)
 }
 fn normalize_times(times: &mut Vec<String>) -> Result<()> {
     if times.len() > 48 {
@@ -103,6 +133,39 @@ fn eligible(account: &AccountSummary, pool: Pool) -> bool {
         }
 }
 impl GreetingSchedule {
+    /// The zone its times are of; none for the system's.
+    fn zone(&self) -> Option<Tz> {
+        self.time_zone.as_deref()?.parse().ok()
+    }
+    /// The date and HH:MM of `now` on the wall clock its times are of.
+    fn clock(&self, now: DateTime<Utc>) -> (String, String) {
+        match self.zone() {
+            Some(zone) => wall(now.with_timezone(&zone)),
+            None => wall(now.with_timezone(&Local)),
+        }
+    }
+    /// The schedule as the system's clock reads it: its times and range moved
+    /// to the system's zone, should it no longer be the one they were set in.
+    fn on_system_clock(mut self, now: DateTime<Utc>) -> Self {
+        let Some(zone) = self.zone() else {
+            return self;
+        };
+        if system_zone().as_deref() == Some(zone.name()) {
+            return self;
+        }
+        let convert = |time: &str| convert_hhmm(time, zone, &Local, now);
+        self.times = self.times.iter().filter_map(|t| convert(t)).collect();
+        self.times.sort();
+        self.times.dedup();
+        if let (Some(start), Some(end)) = (&self.auto_start, &self.auto_end) {
+            (self.auto_start, self.auto_end) = match (convert(start), convert(end)) {
+                (Some(start), Some(end)) if start != end => (Some(start), Some(end)),
+                _ => (None, None),
+            };
+        }
+        self.time_zone = None;
+        self
+    }
     fn due(
         &self,
         pool: Pool,
@@ -145,7 +208,8 @@ impl GreetingSchedule {
             .then_some(reset);
         (auto, self.timed_pending(day, time))
     }
-    /// Whether `time` (UTC HH:MM) falls within the configured auto-greet range.
+    /// Whether `time` (HH:MM on its clock) falls within the configured
+    /// auto-greet range.
     /// An unset range, or one where start equals end, allows auto greetings all day.
     /// When start is after end, the range wraps across midnight.
     fn in_auto_range(&self, time: &str) -> bool {
@@ -228,16 +292,21 @@ fn windows_started(account: &AccountSummary, now: i64) -> bool {
 /// How often a pool's cards are read for automatic greetings. Reading them
 /// may read Claude Code's login and configuration, so not every second.
 const AUTO_CHECK: std::time::Duration = std::time::Duration::from_secs(15);
-/// What a pool's schedules may have due now: a daily time, and whether any
-/// greets automatically.
-fn pending(schedules: &Schedules, pool: Pool, day: &str, time: &str) -> (bool, bool) {
+/// What a pool's schedules may have due now, each on its own clock: a daily
+/// time, and whether any greets automatically.
+fn pending(schedules: &Schedules, pool: Pool, now: DateTime<Utc>) -> (bool, bool) {
     let prefix = key(pool, "");
     let mut ours = schedules
         .iter()
         .filter(|(key, _)| key.starts_with(&prefix))
-        .map(|(_, schedule)| schedule);
-    let timed = ours.clone().any(|s| s.timed_pending(day, time));
-    (timed, ours.any(|s| s.auto && s.in_auto_range(time)))
+        .map(|(_, schedule)| (schedule, schedule.clock(now)));
+    let timed = ours
+        .clone()
+        .any(|(s, (day, time))| s.timed_pending(&day, &time));
+    (
+        timed,
+        ours.any(|(s, (_, time))| s.auto && s.in_auto_range(&time)),
+    )
 }
 pub(crate) struct GreetingGuard<'a> {
     app: &'a Application,
@@ -261,28 +330,11 @@ impl Application {
         Ok(GreetingGuard { app: self, key })
     }
     fn load_greetings(&self) -> Result<Schedules> {
-        let mut schedules: Schedules =
-            match std::fs::read(self.paths.data_dir.join("greetings.json")) {
-                Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
-                Err(e) => return Err(e.to_string()),
-            };
-        let delta_minutes = -(Local::now().offset().local_minus_utc() / 60);
-        for schedule in schedules.values_mut() {
-            if !schedule.utc {
-                if !schedule.times.is_empty() {
-                    schedule.times = schedule
-                        .times
-                        .iter()
-                        .filter_map(|t| shift_hhmm(t, delta_minutes))
-                        .collect();
-                    schedule.times.sort();
-                    schedule.times.dedup();
-                }
-                schedule.utc = true;
-            }
+        match std::fs::read(self.paths.data_dir.join("greetings.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+            Err(e) => Err(e.to_string()),
         }
-        Ok(schedules)
     }
     fn save_greetings(&self, schedules: &Schedules) -> Result<()> {
         write_json(&self.paths.data_dir.join("greetings.json"), schedules)
@@ -292,7 +344,8 @@ impl Application {
         Ok(self
             .load_greetings()?
             .remove(&key(pool, id))
-            .unwrap_or_default())
+            .unwrap_or_default()
+            .on_system_clock(Utc::now()))
     }
     pub async fn set_greeting_schedule(
         &self,
@@ -315,8 +368,9 @@ impl Application {
         schedule.auto = auto;
         schedule.auto_start = auto_start;
         schedule.auto_end = auto_end;
+        // Times set on the system's clock, of the zone it is in.
         schedule.times = times;
-        schedule.utc = true;
+        schedule.time_zone = system_zone();
         self.save_greetings(&all)
     }
     pub(crate) async fn background_greetings(self: Arc<Self>) {
@@ -342,12 +396,7 @@ impl Application {
                         // daily time is pending.
                         let clock = Utc::now();
                         let minute = clock.format("%H:%M").to_string();
-                        let (timed, auto) = pending(
-                            &enabled,
-                            pool,
-                            &clock.format("%Y-%m-%d").to_string(),
-                            &minute,
-                        );
+                        let (timed, auto) = pending(&enabled, pool, clock);
                         let checked = &mut auto_checked[pool as usize];
                         let fresh_timed = timed && timed_minute[pool as usize].as_deref() != Some(minute.as_str());
                         let periodic = (auto || timed) && checked.is_none_or(|at| at.elapsed() >= AUTO_CHECK);
@@ -357,14 +406,13 @@ impl Application {
                         let accounts = self.accounts(pool).await;
                         let Ok(accounts) = accounts else { continue };
                         let now = Utc::now();
-                        let day = now.format("%Y-%m-%d").to_string();
-                        let time = now.format("%H:%M").to_string();
                         let _lock = self.operations.lock().await;
                         let Ok(mut all) = self.load_greetings() else { continue };
                         for account in accounts.iter().filter(|a| eligible(a, pool)) {
                             let key = key(pool, &account.id);
                             if running.contains(&key) { continue; }
                             let Some(schedule) = all.get_mut(&key) else { continue };
+                            let (day, time) = schedule.clock(now);
                             let (auto, timed) = schedule.due(pool, account, now.timestamp(), &day, &time);
                             if auto.is_none() && !timed { continue; }
                             // Persist the claim before sending: restarts cannot replay a daily time.
@@ -701,15 +749,22 @@ mod tests {
     }
     #[test]
     fn cards_are_read_only_for_a_pending_time_or_automatic_greetings() {
+        let at = |time: &str| {
+            DateTime::parse_from_rfc3339(&format!("{time}:00Z"))
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let utc = Some("UTC".to_owned());
         let mut schedules = Schedules::new();
         assert_eq!(
-            pending(&schedules, Pool::Codex, "2026-01-01", "08:00"),
+            pending(&schedules, Pool::Codex, at("2026-01-01T08:00")),
             (false, false)
         );
         schedules.insert(
             key(Pool::Claude, "a"),
             GreetingSchedule {
                 times: vec!["08:00".into()],
+                time_zone: utc.clone(),
                 ..Default::default()
             },
         );
@@ -717,20 +772,21 @@ mod tests {
             key(Pool::Codex, "b"),
             GreetingSchedule {
                 auto: true,
+                time_zone: utc.clone(),
                 ..Default::default()
             },
         );
         // Each pool by its own schedules.
         assert_eq!(
-            pending(&schedules, Pool::Claude, "2026-01-01", "08:00"),
+            pending(&schedules, Pool::Claude, at("2026-01-01T08:00")),
             (true, false)
         );
         assert_eq!(
-            pending(&schedules, Pool::Claude, "2026-01-01", "08:01"),
+            pending(&schedules, Pool::Claude, at("2026-01-01T08:01")),
             (false, false)
         );
         assert_eq!(
-            pending(&schedules, Pool::Codex, "2026-01-01", "08:00"),
+            pending(&schedules, Pool::Codex, at("2026-01-01T08:00")),
             (false, true)
         );
         // A time said today is not pending again until tomorrow.
@@ -739,13 +795,81 @@ mod tests {
             .last_times
             .insert("08:00".into(), "2026-01-01".into());
         assert_eq!(
-            pending(&schedules, Pool::Claude, "2026-01-01", "08:00"),
+            pending(&schedules, Pool::Claude, at("2026-01-01T08:00")),
             (false, false)
         );
         assert_eq!(
-            pending(&schedules, Pool::Claude, "2026-01-02", "08:00"),
+            pending(&schedules, Pool::Claude, at("2026-01-02T08:00")),
             (true, false)
         );
+    }
+    /// Its times are wall-clock times of the zone they were set in, summer
+    /// and winter alike, whatever zone the system is in.
+    #[test]
+    fn times_follow_the_wall_clock_of_their_zone_across_daylight_saving() {
+        let at = |time: &str| {
+            DateTime::parse_from_rfc3339(time)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let schedule = GreetingSchedule {
+            times: vec!["08:00".into()],
+            time_zone: Some("America/New_York".into()),
+            ..Default::default()
+        };
+        // 08:00 in New York is 13:00 UTC in winter, 12:00 in summer.
+        assert_eq!(
+            schedule.clock(at("2026-01-15T13:00:00Z")),
+            ("2026-01-15".into(), "08:00".into())
+        );
+        assert_eq!(
+            schedule.clock(at("2026-07-15T12:00:00Z")),
+            ("2026-07-15".into(), "08:00".into())
+        );
+        // An unknown zone is read on the system's clock, as none is.
+        let unknown = GreetingSchedule {
+            time_zone: Some("Nowhere/Else".into()),
+            ..Default::default()
+        };
+        let now = at("2026-07-15T12:00:00Z");
+        assert_eq!(unknown.clock(now), wall(now.with_timezone(&Local)));
+        // Shown on another zone's clock as of the day: Shanghai keeps no
+        // daylight saving time, so New York's 08:00 moves there.
+        let new_york: Tz = "America/New_York".parse().unwrap();
+        let shanghai: Tz = "Asia/Shanghai".parse().unwrap();
+        let shown = |time: &str, now: &str| convert_hhmm(time, new_york, &shanghai, at(now));
+        assert_eq!(
+            shown("08:00", "2026-01-15T00:00:00Z").as_deref(),
+            Some("21:00")
+        );
+        assert_eq!(
+            shown("08:00", "2026-07-15T00:00:00Z").as_deref(),
+            Some("20:00")
+        );
+        assert_eq!(
+            shown("24:00", "2026-07-15T00:00:00Z").as_deref(),
+            Some("12:00")
+        );
+        // A time the clocks skipped is the moment they skipped to.
+        let utc: Tz = "UTC".parse().unwrap();
+        assert_eq!(
+            convert_hhmm("02:30", new_york, &utc, at("2026-03-08T12:00:00Z")).as_deref(),
+            Some("07:30")
+        );
+    }
+    /// A schedule saved before its zone was kept still loads, read on the
+    /// system's clock.
+    #[test]
+    fn a_schedule_without_a_zone_loads_on_the_system_clock() {
+        let schedules: Schedules = serde_json::from_value(serde_json::json!({
+            "codex:a": {"auto": true, "times": ["08:00"], "utc": true, "retryAfter": 0}
+        }))
+        .unwrap();
+        let schedule = &schedules["codex:a"];
+        assert_eq!(schedule.time_zone, None);
+        let now = Utc::now();
+        assert_eq!(schedule.clock(now), wall(now.with_timezone(&Local)));
+        assert_eq!(schedule.clone().on_system_clock(now).times, ["08:00"]);
     }
     struct NoSecrets;
     impl crate::credentials::SecretStore for NoSecrets {
@@ -872,6 +996,7 @@ mod tests {
             auto: true,
             auto_start: Some("22:00".into()),
             auto_end: Some("08:00".into()),
+            time_zone: Some("UTC".into()),
             ..Default::default()
         };
         assert_eq!(
@@ -900,18 +1025,23 @@ mod tests {
         );
 
         // pending() also skips auto checks outside the active range.
+        let at = |time: &str| {
+            DateTime::parse_from_rfc3339(&format!("{time}:00Z"))
+                .unwrap()
+                .with_timezone(&Utc)
+        };
         let mut schedules = Schedules::new();
         schedules.insert(key(Pool::Codex, "a"), overnight);
         assert_eq!(
-            pending(&schedules, Pool::Codex, "2026-01-01", "12:00"),
+            pending(&schedules, Pool::Codex, at("2026-01-01T12:00")),
             (false, false)
         );
         assert_eq!(
-            pending(&schedules, Pool::Codex, "2026-01-01", "23:00"),
+            pending(&schedules, Pool::Codex, at("2026-01-01T23:00")),
             (false, true)
         );
         assert_eq!(
-            pending(&schedules, Pool::Codex, "2026-01-01", "02:00"),
+            pending(&schedules, Pool::Codex, at("2026-01-01T02:00")),
             (false, true)
         );
     }

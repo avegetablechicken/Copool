@@ -438,7 +438,6 @@ test("greeting edits made one after another each keep the ones before", async ()
   const back = CardBack.create(
     host({
       controller,
-      timezoneOffset: () => 0,
       renderEditing: () => renders++,
       notice: (error) => notices.push(error.message),
     }),
@@ -792,25 +791,22 @@ test("daily greeting times and Add time flow inline after the label and wrap whe
   assert.match(rule(".back-time"), /white-space:\s*nowrap;/);
 });
 
-test("auto greet shows During range bar when enabled, supports dragging across midnight, and stores UTC", async () => {
+test("auto greet shows During range bar when enabled and supports dragging across midnight", async () => {
   const saves = [];
   const invoke = async (command, args) => saves.push([command, args]);
   const card = { id: "a", usage: { planType: "plus" }, proxyUrl: "" };
   const controller = new Accounts(invoke, [card], () => {}, () => {}, { pool: "codex" });
-  // Simulate UTC+8 (getTimezoneOffset() === -480).
-  const back = CardBack.create(
-    host({ controller, timezoneOffset: () => -480, notice: (error) => { throw error; } }),
-  );
+  const back = CardBack.create(host({ controller, notice: (error) => { throw error; } }));
 
   // Disabled: no During row.
   const offState = { adding: null, schedule: { auto: false, times: [], autoStart: null, autoEnd: null } };
   const offSection = back.greetingSection(card, offState);
   assert.equal(offSection.field("greeting-range"), null);
 
-  // Enabled with UTC 14:00..00:00 -> Local 22:00..08:00 (wrapping midnight!).
+  // Enabled with 22:00..08:00 on the system's clock (wrapping midnight!).
   const state = {
     adding: null,
-    schedule: { auto: true, times: [], autoStart: "14:00", autoEnd: "00:00" },
+    schedule: { auto: true, times: [], autoStart: "22:00", autoEnd: "08:00" },
   };
   const section = back.greetingSection(card, state);
   const track = section.field("greeting-range");
@@ -823,7 +819,7 @@ test("auto greet shows During range bar when enabled, supports dragging across m
   assert.ok(Math.abs(parseFloat(fills[1].style.left) - (22 / 24) * 100) < 0.01);
   assert.ok(Math.abs(parseFloat(fills[1].style.width) - (2 / 24) * 100) < 0.01);
 
-  // Drag start thumb from 22:00 to 23:00 local (15:00 UTC) and commit on pointerup.
+  // Drag start thumb from 22:00 to 23:00 and commit on pointerup.
   track.getBoundingClientRect = () => ({ left: 0, width: 240 });
   const startThumb = section.field("greeting-range-start");
   startThumb.dispatch("pointerdown", { button: 0, clientX: 220, pointerId: 1 });
@@ -834,11 +830,12 @@ test("auto greet shows During range bar when enabled, supports dragging across m
   assert.deepEqual(saves, [
     [
       "set_greeting_schedule",
-      { id: "a", auto: true, times: [], autoStart: "15:00", autoEnd: "00:00" },
+      { id: "a", auto: true, times: [], autoStart: "23:00", autoEnd: "08:00" },
     ],
   ]);
 
-  // Drag end thumb to 24:00 local (16:00 UTC) -> single daytime/evening segment 23:00–24:00.
+  // Drag end thumb to 24:00 -> single evening segment 23:00–24:00, stored
+  // as its midnight.
   const endThumb = section.field("greeting-range-end");
   endThumb.dispatch("pointerdown", { button: 0, clientX: 80, pointerId: 2 });
   track.dispatch("pointermove", { clientX: 240, pointerId: 2 });
@@ -848,22 +845,19 @@ test("auto greet shows During range bar when enabled, supports dragging across m
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(saves[1], [
     "set_greeting_schedule",
-    { id: "a", auto: true, times: [], autoStart: "15:00", autoEnd: "16:00" },
+    { id: "a", auto: true, times: [], autoStart: "23:00", autoEnd: "00:00" },
   ]);
 });
 
-test("daily greeting times display in system timezone and save as UTC", async () => {
+test("daily greeting times show and save on the system's clock as the core gives them", async () => {
   const saves = [];
   const invoke = async (command, args) => saves.push([command, args]);
   const card = { id: "a", usage: { planType: "plus" }, proxyUrl: "" };
   const controller = new Accounts(invoke, [card], () => {}, () => {}, { pool: "codex" });
-  // Simulate UTC+8 (-480): UTC 00:00 = Local 08:00, UTC 16:30 = Local 00:30.
-  const back = CardBack.create(
-    host({ controller, timezoneOffset: () => -480, notice: (error) => { throw error; } }),
-  );
+  const back = CardBack.create(host({ controller, notice: (error) => { throw error; } }));
   const state = {
     adding: "09:15",
-    schedule: { auto: false, times: ["00:00", "16:30"], autoStart: null, autoEnd: null },
+    schedule: { auto: false, times: ["00:30", "08:00"], autoStart: null, autoEnd: null },
   };
   const section = back.greetingSection(card, state);
   const chips = section
@@ -871,21 +865,21 @@ test("daily greeting times display in system timezone and save as UTC", async ()
     .map((n) => n.textContent);
   assert.deepEqual(chips, ["00:30", "08:00"]);
 
-  // Adding local 09:15 saves UTC 01:15.
+  // Adding 09:15 saves it as entered.
   const input = section.field("greeting-time");
   input.isConnected = true;
   input.onblur();
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(saves[0], [
     "set_greeting_schedule",
-    { id: "a", auto: false, times: ["00:00", "01:15", "16:30"], autoStart: null, autoEnd: null },
+    { id: "a", auto: false, times: ["00:30", "08:00", "09:15"], autoStart: null, autoEnd: null },
   ]);
 
-  // Removing the first local chip (00:30 -> UTC 16:30) removes 16:30 from UTC times.
+  // Removing the first chip removes its time.
   section.find((n) => n.classList.contains("back-time-remove")).click();
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(saves[1], [
     "set_greeting_schedule",
-    { id: "a", auto: false, times: ["00:00", "01:15"], autoStart: null, autoEnd: null },
+    { id: "a", auto: false, times: ["08:00", "09:15"], autoStart: null, autoEnd: null },
   ]);
 });
