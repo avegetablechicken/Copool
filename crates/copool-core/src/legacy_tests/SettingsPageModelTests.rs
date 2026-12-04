@@ -650,7 +650,7 @@ async fn sub2api_quota_relogs_in_once_and_keeps_the_new_admin_session() {
 }
 
 #[tokio::test]
-async fn sub2api_failed_quota_never_adds_or_removes_cards_and_recovers() {
+async fn sub2api_failed_list_keeps_the_cards_and_a_failed_quota_is_its_accounts_own() {
     use axum::http::StatusCode;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
@@ -730,8 +730,8 @@ async fn sub2api_failed_quota_never_adds_or_removes_cards_and_recovers() {
     .await;
     config(&app, &[("my", &server.base)], "openai");
     let p = save(&app, provider("my")).await;
-    // A failed first import must not leave its earlier successful account.
-    phase.store(2, SeqCst);
+    // A failed first list leaves no account.
+    phase.store(1, SeqCst);
     assert!(app
         .refresh_provider(Pool::Codex, &p.id, true)
         .await
@@ -744,19 +744,39 @@ async fn sub2api_failed_quota_never_adds_or_removes_cards_and_recovers() {
         .unwrap();
     let baseline = named(&app, "my");
 
-    // Even a sync must not replace a complete cache with a partial reading:
-    // 42's new quota, the disappearance of 43, and discovery of 44 all wait.
-    // A token the server called invalid or revoked is not retried, but the
+    // Even a sync must not replace a complete cache when the list fails:
+    // every card stays as it was, with the error.
+    for sync in [false, true] {
+        phase.store(1, SeqCst);
+        let error = app
+            .refresh_provider(Pool::Codex, &p.id, sync)
+            .await
+            .unwrap_err();
+        let after = named(&app, "my");
+        assert_eq!(after.imported_account_ids, baseline.imported_account_ids);
+        let mut accounts = after.cached_accounts;
+        for a in &mut accounts {
+            assert_eq!(a.usage_error.as_deref(), Some(error.as_str()));
+            a.usage_error = None;
+        }
+        assert_eq!(
+            serde_json::to_value(accounts).unwrap(),
+            serde_json::to_value(&baseline.cached_accounts).unwrap()
+        );
+        assert_eq!(app.accounts(Pool::Codex).await.unwrap().len(), 2);
+    }
+    // An account whose quota fails shows its error alone, as a CLIProxyAPI
+    // credential does: the list is followed and the others are read. A
+    // token the server called invalid or revoked is not retried, but the
     // next refresh logs in anew rather than sending it again.
     let mut rejected = false;
     for sync in [false, true] {
-        for failed_phase in [1, 2, 3, 4, 7, 8, 9, 10, 11] {
+        for failed_phase in [2, 3, 4, 7, 8, 9, 10, 11] {
             phase.store(failed_phase, SeqCst);
             let before_logins = logins.load(SeqCst);
-            let error = app
-                .refresh_provider(Pool::Codex, &p.id, sync)
+            app.refresh_provider(Pool::Codex, &p.id, sync)
                 .await
-                .unwrap_err();
+                .unwrap();
             assert_eq!(
                 logins.load(SeqCst) - before_logins,
                 usize::from(failed_phase == 7) + usize::from(rejected),
@@ -764,31 +784,42 @@ async fn sub2api_failed_quota_never_adds_or_removes_cards_and_recovers() {
             );
             rejected = matches!(failed_phase, 9 | 10);
             let after = named(&app, "my");
-            assert_eq!(after.imported_account_ids, baseline.imported_account_ids);
-            let mut accounts = after.cached_accounts;
-            for a in &mut accounts {
-                assert_eq!(a.usage_error.as_deref(), Some(error.as_str()));
-                a.usage_error = None;
-            }
             assert_eq!(
-                serde_json::to_value(accounts).unwrap(),
-                serde_json::to_value(&baseline.cached_accounts).unwrap()
+                after
+                    .cached_accounts
+                    .iter()
+                    .map(|a| a.id)
+                    .collect::<Vec<_>>(),
+                [42, 44],
+                "phase {failed_phase}"
             );
-            assert_eq!(app.accounts(Pool::Codex).await.unwrap().len(), 2);
+            let read = &after.cached_accounts[0];
+            assert!(read.usage_error.is_none(), "phase {failed_phase}");
+            assert_eq!(
+                read.usage
+                    .as_ref()
+                    .unwrap()
+                    .five_hour
+                    .as_ref()
+                    .unwrap()
+                    .used_percent,
+                60.
+            );
+            let failed = &after.cached_accounts[1];
+            assert!(
+                failed.usage_error.as_deref().is_some_and(|e| !e.is_empty()),
+                "phase {failed_phase}"
+            );
+            assert!(failed.usage.is_none(), "phase {failed_phase}");
         }
     }
-    // The same last successful cards and quotas survive reopening the app.
+    // The cards and their errors survive reopening the app.
     let paths = app.paths.clone();
     drop(app);
     let app = Application::open_with_secrets(paths, secrets).unwrap();
-    assert_eq!(
-        named(&app, "my")
-            .cached_accounts
-            .iter()
-            .map(|a| a.id)
-            .collect::<Vec<_>>(),
-        [42, 43]
-    );
+    let reopened = named(&app, "my").cached_accounts;
+    assert_eq!(reopened.iter().map(|a| a.id).collect::<Vec<_>>(), [42, 44]);
+    assert!(reopened[1].usage_error.is_some());
 
     phase.store(5, SeqCst);
     app.refresh_provider(Pool::Codex, &p.id, false)

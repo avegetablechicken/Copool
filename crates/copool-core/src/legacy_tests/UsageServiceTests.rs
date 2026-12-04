@@ -345,12 +345,12 @@ async fn testFailedSub2APIQuotaKeepsLastKnownAccount() {
             }]
         }))
         .await;
-    let error = codex
+    // The account's failure is its own, as a CLIProxyAPI credential's is.
+    codex
         .app
         .refresh_provider(Pool::Codex, &id, false)
         .await
-        .unwrap_err();
-    assert_eq!(error, "upstream timeout");
+        .unwrap();
     let providers = crate::codex::codex_providers(&codex.app.paths).unwrap();
     let a = &providers[0].cached_accounts[0];
     assert_eq!(a.display_email(), "you@example.com");

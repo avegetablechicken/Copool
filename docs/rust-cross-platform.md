@@ -1,5 +1,7 @@
 # Rust 跨平台版本
 
+2026-12-04（Sub2api 单账号失败与 CLIProxyAPI 一致）：取代 2026-12-01 "Sub2api 刷新失败保留完整缓存"中对额度失败的处理。四个池的 Sub2api 列表请求失败时仍整轮返回错误，保留上次成功的账号列表、身份、套餐与额度；列表成功后，某个账号的额度请求或解析失败，或 Sub2api 报告其 `needs_reauth`、`is_forbidden`、非 `quota_unknown` 的 `error_code` 时，只把原因记在该账号的 `usage_error` 上，保留它上次的身份、套餐与额度（新发现的账号则没有额度），与 CLIProxyAPI 凭据相同；其他账号照常更新，列表的增删照常生效。管理员 token 的规则不变：只有顶层 `TOKEN_EXPIRED` 当场重登重试；`INVALID_TOKEN`、`TOKEN_REVOKED` 不当场重试，但丢弃缓存的 token，下一次请求重新登录（此前缓存的 token 在服务器未给 `expires_in` 时会一直被复用，直到重启）。核心测试 825 项通过、2 项忽略。未连接真实 Sub2api 验证。
+
 2026-12-02（Grok 卡片移除 Session）：桌面 Grok 卡片不再显示 Session／5h 空占位，展开时显示周额度或所报告的月额度，折叠时也只显示对应的 1w／1m；无数据时保留周额度占位及旧版 Sub2api 升级提示。折叠行按实际额度项数布局。macOS 上 UI 语法检查、前端 271 项测试及临时 CRLF 副本的 271 项测试通过；未打包或在桌面应用内验收，Windows/Linux 未实机验证，macOS WidgetKit 小组件未改。
 
 2026-12-01（Antigravity Weekly 与 Say hi）：对照本机 `agy` 1.5.12 的函数表及 ARM64 反汇编，核对 `fetchRetrieveUserQuotaSummary`、`mapQuotaSummary` 与 `quotaStatus`；同一账号的真实只读请求确认，桌面客户端的模型列表没有 Gemini agent，CLI 客户端同时返回 Gemini agent 和明确的 Gemini weekly／5h 额度。Say hi 的模型查询及消息生成改用已有 CLI User-Agent，project／套餐发现仍用桌面标识；额度请求携带已知 project。Weekly 不再套用 Session 的滚动空闲判定，保留服务端重置时间；仅空闲五小时 Session 清掉占位时间。通用卡片显示、百分比格式和问候调度规则未改，因此 Session 继续显示“尚未开始”，Weekly 显示重置倒计时／精确时间。禁用桶及没有百分比的桶不显示为可用百分比额度。官方账号与 CLIProxyAPI 共用问候修复，官方账号、Sub2api 与独立 daemon 共用窗口解析修复。

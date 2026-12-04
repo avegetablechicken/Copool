@@ -162,9 +162,11 @@ impl Connection {
             },
         )
     }
-    /// The pool's OAuth accounts, with their usage. A failed list or quota
-    /// request rejects the whole reading, so the caller keeps its last
-    /// successful accounts rather than adopting a partial list.
+    /// The pool's OAuth accounts, with their usage. A failed list rejects
+    /// the whole reading, so the caller keeps its last successful accounts;
+    /// an account whose usage fails, or Sub2api says it cannot use, shows
+    /// why beside what its last reading knew, as a CLIProxyAPI credential
+    /// does.
     pub async fn fetch_accounts(
         &self,
         pool: Pool,
@@ -432,36 +434,50 @@ impl Connection {
                     .await?;
                 payload(response).await
             };
-            let value = ask().await?;
-            let mut usage = if pool == Pool::Codex {
-                if let Some(email) = value["email"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    account.email = Some(email.to_owned());
+            let read = async {
+                let value = ask().await?;
+                if pool == Pool::Codex {
+                    if let Some(email) = value["email"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        account.email = Some(email.to_owned());
+                    }
+                    account.account_id = value["account_id"].as_str().map(str::to_owned);
+                    // An idle Plus window's optional confirmation keeps the
+                    // first valid reading if confirmation is unavailable, as
+                    // in the pool.
+                    let first = usage::parse_payload(value, now_unix_seconds())?;
+                    let confirm = || async {
+                        usage::parse_payload(ask().await.ok()?, now_unix_seconds()).ok()
+                    };
+                    return Ok(UsageSnapshot {
+                        fetched_at: now,
+                        ..usage::confirm_idle_window(first, confirm).await
+                    });
                 }
-                account.account_id = value["account_id"].as_str().map(str::to_owned);
-                // An idle Plus window's optional confirmation keeps the first
-                // valid reading if confirmation is unavailable, as in the pool.
-                let first = usage::parse_payload(value, now_unix_seconds())?;
-                let confirm =
-                    || async { usage::parse_payload(ask().await.ok()?, now_unix_seconds()).ok() };
-                UsageSnapshot {
-                    fetched_at: now,
-                    ..usage::confirm_idle_window(first, confirm).await
-                }
-            } else {
-                match pool {
+                let usage = match pool {
                     Pool::Claude => crate::claude::sub2api_usage(&value, now),
                     Pool::Grok => crate::grok::sub2api_usage(&value, now),
                     _ => crate::antigravity::sub2api_usage(&value, now),
-                }?
+                };
+                // An account Sub2api cannot use still names its plan.
+                if usage.is_err() {
+                    account.plan_type = reported_plan(pool, &value).or(account.plan_type.take());
+                }
+                usage
             };
-            usage.plan_type = usage.plan_type.or(account.plan_type);
-            account.plan_type = usage.plan_type.clone();
-            account.usage = Some(usage);
-            account.usage_error = None;
+            match read.await {
+                Ok(mut usage) => {
+                    usage.plan_type = usage.plan_type.or(account.plan_type);
+                    account.plan_type = usage.plan_type.clone();
+                    account.usage = Some(usage);
+                    account.usage_error = None;
+                }
+                Err(error) => account.usage_error = Some(error),
+            }
+            account.keep_last(self.cached_account(id));
             accounts.push(account);
         }
         // Without a version, each account keeps the one last seen.

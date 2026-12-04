@@ -1060,29 +1060,36 @@ async fn sub2api_grok_cards_show_the_weekly_usage_of_old_and_new_releases() {
         assert_eq!(usage.plan_type.as_deref(), Some("SuperGrok"));
         assert_eq!(card.outdated_sub2api_version, None, "{release}");
     }
-    // A failure on the second account does not commit the first's new quota.
+    // An account Sub2api says must sign in again shows it beside its last
+    // reading; the provider's other account is read as ever.
     let before = h.app.grok_load().unwrap().providers[0]
         .cached_accounts
         .clone();
     *version.lock().unwrap() = "0.2.24";
     *expired.lock().unwrap() = true;
-    let error = h
-        .app
+    h.app
         .refresh_provider(Pool::Grok, &id, false)
         .await
-        .unwrap_err();
-    assert_eq!(error, "The account must sign in to Sub2api again");
-    let mut after = h.app.grok_load().unwrap().providers[0]
+        .unwrap();
+    let after = h.app.grok_load().unwrap().providers[0]
         .cached_accounts
         .clone();
-    for account in &mut after {
-        assert_eq!(account.usage_error.as_deref(), Some(error.as_str()));
-        account.usage_error = None;
-    }
+    let of = |accounts: &[crate::provider_accounts::Account], id: i64| {
+        accounts.iter().find(|a| a.id == id).cloned().unwrap()
+    };
+    let lapsed = of(&after, 8);
     assert_eq!(
-        serde_json::to_value(after).unwrap(),
-        serde_json::to_value(before).unwrap()
+        lapsed.usage_error.as_deref(),
+        Some("The account must sign in to Sub2api again")
     );
+    assert_eq!(
+        serde_json::to_value(&lapsed.usage).unwrap(),
+        serde_json::to_value(&of(&before, 8).usage).unwrap()
+    );
+    assert_eq!(lapsed.plan_type.as_deref(), Some("x premium plus"));
+    let usable = of(&after, 7);
+    assert!(usable.usage_error.is_none());
+    assert!(usable.usage.is_some());
     // Usage is read without probing a model, which would spend quota.
     assert!(requests
         .lock()
