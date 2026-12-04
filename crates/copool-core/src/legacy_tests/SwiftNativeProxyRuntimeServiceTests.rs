@@ -59,6 +59,29 @@ async fn testLoadCandidatesSkipsAProviderNoneOfWhoseAccountsSub2APIStillServes()
             .unwrap();
     assert!(candidates.is_empty());
 }
+/// A provider given by its address that reuses a `config.toml` provider of
+/// another name is preferred when Codex is on that provider, as its switch
+/// compares the provider it reuses.
+#[tokio::test]
+async fn testLoadCandidatesPrefersAnAddressProviderReusingTheSelectedTableOfAnotherName() {
+    let (_dir, app) = fixture();
+    let mut record = setup_provider(&app, "my", "https://sub2.test/v1", false);
+    record.name = "Relay".into();
+    record.base_url = "https://sub2.test".into();
+    record.api_key_variable = "PROVIDER_TEST_KEY".into();
+    let mut store = crate::codex::load(&app.paths).unwrap();
+    store.providers.retain(|v| v.id != record.id);
+    let mut provider: crate::codex::Provider = record.into();
+    provider.mode = "address".into();
+    store.providers.push(provider);
+    crate::persistence::write_json(&app.paths.data_dir.join(crate::codex::FILE), &store).unwrap();
+    let candidates =
+        proxy_integration::candidates_with_keys(&app.paths, |_| Some("provider-api-key".into()))
+            .unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].label, "Relay");
+    assert_eq!(candidates[0].auth_json["copoolProvider"]["preferred"], true);
+}
 /// Puts a provider in the Codex account store, in place of one with its id.
 fn store_provider(app: &Application, p: &ProviderRecord) {
     let mut store = crate::codex::load(&app.paths).unwrap();

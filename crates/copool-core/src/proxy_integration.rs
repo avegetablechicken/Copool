@@ -295,7 +295,7 @@ pub(crate) fn candidates_with_keys(
             continue;
         };
         let route = format!("sub2api-provider:{}", provider.name.to_lowercase());
-        let auth = json!({"tokens":{"access_token":key,"account_id":route,"id_token":""},"copoolProvider":{"id":provider.name,"provider":provider.id,"baseUrl":base,"apiKey":key,"allowInsecureTLS":provider.allow_insecure_tls,"preferred":preferred(&provider.name)}});
+        let auth = json!({"tokens":{"access_token":key,"account_id":route,"id_token":""},"copoolProvider":{"id":provider.name,"provider":provider.id,"baseUrl":base,"apiKey":key,"allowInsecureTLS":provider.allow_insecure_tls,"preferred":preferred(&def.id)}});
         let stored:StoredAccount=serde_json::from_value(json!({"id":route,"label":provider.name,"accountId":route,"authJson":auth,"proxyUrl":provider.proxy_url.trim(),"addedAt":representative.id,"updatedAt":0,"usage":representative.usage})).map_err(|e|e.to_string())?;
         result.push(stored);
     }
