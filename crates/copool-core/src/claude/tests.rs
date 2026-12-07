@@ -546,10 +546,7 @@ async fn extra_usage_credits_ask_for_the_balance_through_the_account_proxy() {
 
 const REFRESH_SECONDS: i64 = 300;
 fn queue_usage_rate_limit(fake: &Fake, body: Value) {
-    fake.usage
-        .lock()
-        .unwrap()
-        .extend([(429, Value::Null), (429, body)]);
+    fake.usage.lock().unwrap().push((429, body));
 }
 /// Moves every account's last request this many seconds back.
 fn age(app: &Application, seconds: i64) {
@@ -698,7 +695,12 @@ async fn a_card_whose_usage_changes_speeds_up_alone_between_rounds() {
     let id = app.claude_load().unwrap().accounts[0].id.clone();
     assert_eq!(usages(&fake).len(), 1);
     let (five, one) = (Duration::from_secs(300), Duration::from_secs(60));
-    let usage = |hour: u32| (200, json!({"five_hour": {"utilization": hour}}));
+    let usage = |hour: u32| {
+        (
+            200,
+            json!({"five_hour": {"utilization": hour}, "cedar_ember": {"eligible": true, "grants": []}}),
+        )
+    };
     // Codex runs independently and never requests Claude.
     assert_eq!(app.background_round(0, Pool::Codex).await.as_secs(), 10);
     let codex = app.schedule(Pool::Codex).unwrap();
@@ -748,7 +750,7 @@ async fn a_card_whose_usage_changes_speeds_up_alone_between_rounds() {
     assert_eq!(app.fast_wait(Pool::Claude), None);
     assert_eq!(app.schedule(Pool::Codex), Some(codex));
     assert_eq!(app.background_round(1, Pool::Codex).await.as_secs(), 10);
-    assert_eq!(usages(&fake).len(), 7);
+    assert_eq!(usages(&fake).len(), 6);
 }
 
 #[tokio::test]
@@ -787,7 +789,10 @@ async fn a_card_without_its_own_speed_up_keeps_to_the_rounds() {
     );
     assert!(!app.card_refresh(Pool::Claude, &bob).adaptive);
     // Both change in a full round; only Alice speeds up.
-    let usage = (200, json!({"five_hour": {"utilization": 30}}));
+    let usage = (
+        200,
+        json!({"five_hour": {"utilization": 30}, "cedar_ember": {"eligible": true, "grants": []}}),
+    );
     fake.usage.lock().unwrap().extend([usage.clone(), usage]);
     age(&app, 300);
     app.background_round(1, Pool::Claude).await;
@@ -1500,14 +1505,14 @@ async fn fallback_updates_windows_and_keeps_resets_until_confirmed_again() {
     let stored = || app.claude_load().unwrap().accounts[0].clone();
     let id = stored().id;
     let first = stored().usage.unwrap();
-    // First 429 on the CLI agent falls back to the legacy agent and pauses
-    // the CLI agent for this account so the next poll does not hit 429 again.
+    // Legacy UA returns `surface` ineligibility; supplemental CLI UA hits 429
+    // and backs off exponentially so the next poll stays on the legacy UA.
     fake.usage.lock().unwrap().extend([
-        (429, Value::Null),
         (
             200,
             json!({"five_hour":{"utilization":41},"cedar_ember":{"eligible":false,"ineligible_reason":"surface"}}),
         ),
+        (429, Value::Null),
         (
             200,
             json!({"five_hour":{"utilization":42},"cedar_ember":{"eligible":false,"ineligible_reason":"surface"}}),
@@ -1522,26 +1527,62 @@ async fn fallback_updates_windows_and_keeps_resets_until_confirmed_again() {
         assert_eq!(usage.reset_expiries, first.reset_expiries);
         assert_eq!(usage.resets_last_confirmed_at, Some(first.fetched_at));
     }
-    // Once the CLI agent's pause expires, the next refresh probes it again
-    // and confirms the updated reset inventory.
+    assert_eq!(
+        app.claude.usage_agent_retry_at.lock().unwrap()[&id].rate_limits,
+        1
+    );
+    // Once the supplemental CLI agent's 1st pause expires, a 2nd 429 doubles
+    // the pause (10m = 600s) and increments rate_limits.
     app.claude
         .usage_agent_retry_at
         .lock()
         .unwrap()
-        .insert(id.clone(), now_unix_seconds() - 1);
-    fake.usage
+        .get_mut(&id)
+        .unwrap()
+        .retry_at = now_unix_seconds() - 1;
+    fake.usage.lock().unwrap().extend([
+        (
+            200,
+            json!({"five_hour":{"utilization":42},"cedar_ember":{"eligible":false,"ineligible_reason":"surface"}}),
+        ),
+        (429, Value::Null),
+    ]);
+    let before = now_unix_seconds();
+    app.refresh_usage(Pool::Claude, &id).await.unwrap();
+    {
+        let state = app.claude.usage_agent_retry_at.lock().unwrap()[&id];
+        assert_eq!(state.rate_limits, 2);
+        assert!((before + 600..=now_unix_seconds() + 600).contains(&state.retry_at));
+    }
+    // Once the supplemental pause expires and CLI succeeds, it confirms the
+    // updated reset inventory and resets rate_limits to 0.
+    app.claude
+        .usage_agent_retry_at
         .lock()
         .unwrap()
-        .push((200, json!({"cedar_ember":{"eligible":true,"grants":[]}})));
+        .get_mut(&id)
+        .unwrap()
+        .retry_at = now_unix_seconds() - 1;
+    fake.usage.lock().unwrap().extend([
+        (
+            200,
+            json!({"five_hour":{"utilization":42},"cedar_ember":{"eligible":false,"ineligible_reason":"surface"}}),
+        ),
+        (200, json!({"cedar_ember":{"eligible":true,"grants":[]}})),
+    ]);
     app.refresh_usage(Pool::Claude, &id).await.unwrap();
     let usage = stored().usage.unwrap();
     assert_eq!(usage.remaining_reset_count, Some(0));
     assert!(usage.reset_grants.is_empty());
     assert_eq!(usage.resets_last_confirmed_at, None);
+    assert_eq!(
+        app.claude.usage_agent_retry_at.lock().unwrap()[&id].rate_limits,
+        0
+    );
     let (cli, code) = (USAGE_USER_AGENT, USER_AGENT);
-    assert_eq!(agents(&fake), [cli, cli, code, code, cli]);
+    assert_eq!(agents(&fake), [code, code, cli, code, code, cli, code, cli]);
 
-    // Turning the card's backoff off stops pausing the CLI agent.
+    // Turning the card's backoff off stops pausing the supplemental CLI agent.
     let mut preferences = app.preferences().unwrap();
     preferences.refresh.cards.claude.insert(
         id.clone(),
@@ -1553,13 +1594,14 @@ async fn fallback_updates_windows_and_keeps_resets_until_confirmed_again() {
     app.save_preferences(preferences).await.unwrap();
     let start = agents(&fake).len();
     fake.usage.lock().unwrap().extend([
+        (200, json!({"five_hour":{"utilization":43}})),
         (429, Value::Null),
         (200, json!({"five_hour":{"utilization":43}})),
         (200, json!({"five_hour":{"utilization":43}})),
     ]);
     app.refresh_usage(Pool::Claude, &id).await.unwrap();
     app.refresh_usage(Pool::Claude, &id).await.unwrap();
-    assert_eq!(agents(&fake)[start..], [cli, code, cli]);
+    assert_eq!(agents(&fake)[start..], [code, cli, code, cli]);
 }
 
 #[tokio::test]
@@ -1580,11 +1622,10 @@ async fn clock_jitter_and_fallback_metadata_do_not_speed_up_an_idle_card() {
     app.claude_import_current().await.unwrap();
     let id = app.claude_load().unwrap().accounts[0].id.clone();
 
-    // Clock offset flips 0 -> -1, resets_at jitters by 1 second, and a 429
-    // fallback sets resetsLastConfirmedAt: none of these is a usage change.
+    // Clock offset flips 0 -> -1, resets_at jitters by 1 second, and legacy
+    // `surface` with supplemental 429 sets resetsLastConfirmedAt: none is a usage change.
     *fake.usage_clock_offset.lock().unwrap() = Some(-1);
     fake.usage.lock().unwrap().extend([
-        (429, Value::Null),
         (
             200,
             json!({
@@ -1593,6 +1634,7 @@ async fn clock_jitter_and_fallback_metadata_do_not_speed_up_an_idle_card() {
                 "cedar_ember": {"eligible": false, "ineligible_reason": "surface"}
             }),
         ),
+        (429, Value::Null),
     ]);
     age(&app, REFRESH_SECONDS);
     app.background_round(1, Pool::Claude).await;
@@ -1608,7 +1650,7 @@ async fn an_idle_noncurrent_card_returns_to_six_minute_rounds_despite_clock_jitt
     let usage = |used, reset| {
         (
             200,
-            json!({"five_hour": {"utilization": used, "resets_at": reset}}),
+            json!({"five_hour": {"utilization": used, "resets_at": reset}, "cedar_ember": {"eligible": true, "grants": []}}),
         )
     };
     sign_in(&location, "alice", LATER);
@@ -1700,18 +1742,24 @@ async fn primary_agent_cooldown_honors_retry_after_and_fallback_can_pause_all_us
     sign_in(&location, "alice", LATER);
     app.claude_import_current().await.unwrap();
     let id = app.claude_load().unwrap().accounts[0].id.clone();
+    // Expire import's supplemental cooldown so the next refresh probes CLI.
+    app.claude.usage_agent_retry_at.lock().unwrap().clear();
     *fake.usage_retry_after.lock().unwrap() = Some(5400);
-    fake.usage.lock().unwrap().push((429, Value::Null));
+    fake.usage.lock().unwrap().extend([
+        (200, json!({"five_hour":{"utilization":10}})),
+        (429, Value::Null),
+    ]);
     let before = now_unix_seconds();
     app.refresh_usage(Pool::Claude, &id).await.unwrap();
-    let until = app.claude.usage_agent_retry_at.lock().unwrap()[&id];
-    assert!((before + 5400..=now_unix_seconds() + 5400).contains(&until));
+    let state = app.claude.usage_agent_retry_at.lock().unwrap()[&id];
+    assert_eq!(state.rate_limits, 1);
+    assert!((before + 5400..=now_unix_seconds() + 5400).contains(&state.retry_at));
     assert!(app.claude_load().unwrap().accounts[0]
         .own
         .usage_retry_at
         .is_none());
 
-    // A later 429 from the fallback still invokes the account-wide backoff.
+    // A later 429 from the default legacy agent still invokes the account-wide backoff.
     *fake.usage_retry_after.lock().unwrap() = None;
     let start = agents(&fake).len();
     fake.usage.lock().unwrap().push((429, Value::Null));
@@ -1723,6 +1771,21 @@ async fn primary_agent_cooldown_honors_retry_after_and_fallback_can_pause_all_us
         error
     );
     assert_eq!(agents(&fake).len(), start + 1);
+}
+
+#[test]
+fn supplemental_backoff_doubles_and_caps_at_six_hours() {
+    assert_eq!(super::supplemental_rate_limit_pause(1, None), 300);
+    assert_eq!(super::supplemental_rate_limit_pause(2, None), 600);
+    assert_eq!(super::supplemental_rate_limit_pause(3, None), 1200);
+    assert_eq!(super::supplemental_rate_limit_pause(4, None), 2400);
+    assert_eq!(super::supplemental_rate_limit_pause(5, None), 4800);
+    assert_eq!(super::supplemental_rate_limit_pause(6, None), 9600);
+    assert_eq!(super::supplemental_rate_limit_pause(7, None), 19200);
+    assert_eq!(super::supplemental_rate_limit_pause(8, None), 21600);
+    assert_eq!(super::supplemental_rate_limit_pause(20, None), 21600);
+    assert_eq!(super::supplemental_rate_limit_pause(1, Some(5400)), 5400);
+    assert_eq!(super::supplemental_rate_limit_pause(1, Some(99999)), 21600);
 }
 
 #[tokio::test]
@@ -1749,21 +1812,26 @@ async fn a_refusal_does_not_affect_another_account_on_the_same_proxy() {
         .await
         .unwrap();
     let (cli, code) = (USAGE_USER_AGENT, USER_AGENT);
+    app.claude.usage_agent_retry_at.lock().unwrap().clear();
     let start = agents(&fake).len();
-    fake.usage.lock().unwrap().push((429, Value::Null));
+    fake.usage.lock().unwrap().extend([
+        (200, json!({"five_hour":{"utilization":10}})),
+        (429, Value::Null),
+        (200, json!({"five_hour":{"utilization":10}})),
+    ]);
     app.refresh_usage(Pool::Claude, &id("alice")).await.unwrap();
     app.refresh_usage(Pool::Claude, &id("bob")).await.unwrap();
-    assert_eq!(agents(&fake)[start..], [cli, code, cli]);
+    assert_eq!(agents(&fake)[start..], [code, cli, code, cli]);
     assert_eq!(
         fake.usage_proxies.lock().unwrap()[start..],
         [
             "http://127.0.0.1:7001",
             "http://127.0.0.1:7001",
+            "http://127.0.0.1:7001",
             "http://127.0.0.1:7001"
         ]
     );
-    // Refused both ways: a rate limit, counted and paused once.
-    fake.usage.lock().unwrap().push((429, Value::Null));
+    // Refused on legacy: a rate limit, counted and paused once without calling supplemental.
     fake.usage
         .lock()
         .unwrap()
@@ -1773,7 +1841,7 @@ async fn a_refusal_does_not_affect_another_account_on_the_same_proxy() {
         .refresh_usage(Pool::Claude, &id("bob"))
         .await
         .unwrap_err();
-    assert_eq!(agents(&fake)[start + 3..], [cli, code]);
+    assert_eq!(agents(&fake)[start + 4..], [code]);
     assert_eq!(
         error,
         "Claude usage request failed: HTTP 429 Rate limited; retry paused for 90 minutes"
@@ -1799,11 +1867,15 @@ async fn the_usage_retry_after_a_renewal_falls_back_as_well() {
         .await
         .unwrap();
     fake.usage.lock().unwrap().push((401, Value::Null));
+    fake.usage
+        .lock()
+        .unwrap()
+        .push((200, json!({"five_hour":{"utilization":10}})));
     fake.usage.lock().unwrap().push((429, Value::Null));
     app.refresh_usage(Pool::Claude, &id).await.unwrap();
     assert_eq!(
         agents(&fake),
-        [USAGE_USER_AGENT, USAGE_USER_AGENT, USER_AGENT]
+        [USER_AGENT, USER_AGENT, USAGE_USER_AGENT]
     );
     assert_eq!(
         usages(&fake),
@@ -2589,7 +2661,7 @@ impl Network for Fake {
             } else if queued.is_empty() {
                 (
                     200,
-                    json!({"five_hour":{"utilization":25,"resets_at":"2099-01-01T00:00:00Z"},"seven_day":{"utilization":"40.5","resets_at":null}}),
+                    json!({"five_hour":{"utilization":25,"resets_at":"2099-01-01T00:00:00Z"},"seven_day":{"utilization":"40.5","resets_at":null},"cedar_ember":{"eligible":true,"grants":[]}}),
                 )
             } else {
                 queued.remove(0)

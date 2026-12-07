@@ -52,6 +52,43 @@ fn rate_limit_pause(count: u32, retry_after: Option<u64>) -> i64 {
     doubled.min(RATE_LIMIT_LONGEST_PAUSE).max(requested)
 }
 
+/// Supplemental `claude-cli/*` probe cooldown after success (30 minutes) and
+/// exponential backoff after HTTP 429 (5m -> 10m -> ... capped at 6 hours).
+const SUPPLEMENTAL_SUCCESS_COOLDOWN: i64 = 30 * 60;
+const SUPPLEMENTAL_MAX_PAUSE: i64 = 6 * 3600;
+fn supplemental_rate_limit_pause(count: u32, retry_after: Option<u64>) -> i64 {
+    let doubled = RATE_LIMIT_PAUSE
+        .saturating_mul(1_i64 << count.saturating_sub(1).min(10))
+        .min(SUPPLEMENTAL_MAX_PAUSE);
+    let requested = retry_after.map_or(0, |s| s.min(SUPPLEMENTAL_MAX_PAUSE as u64) as i64);
+    doubled.max(requested)
+}
+
+fn needs_supplemental_cedar_ember(body: &Value) -> bool {
+    match body.get("cedar_ember") {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(block)) => matches!(
+            block.get("ineligible_reason").and_then(Value::as_str),
+            Some("cli_version" | "surface")
+        ),
+        Some(_) => false,
+    }
+}
+
+fn merge_supplemental_cedar_ember(legacy: &mut Value, supplemental: &Value) {
+    if let (Some(target), Some(cedar_ember)) =
+        (legacy.as_object_mut(), supplemental.get("cedar_ember"))
+    {
+        target.insert("cedar_ember".to_owned(), cedar_ember.clone());
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct UsageAgentState {
+    pub(super) retry_at: i64,
+    pub(super) rate_limits: u32,
+}
+
 /// The only custom OAuth endpoints Claude Code accepts; with another, it keeps
 /// its login in the credentials file alone.
 const APPROVED_CUSTOM_OAUTH: [&str; 3] = [
@@ -399,9 +436,9 @@ pub(crate) struct State {
     named: std::sync::Mutex<std::collections::BTreeMap<String, Value>>,
     /// The access token whose profile could not be asked last, and when.
     unconfirmed: std::sync::Mutex<Option<(String, i64)>>,
-    /// Until when each account's primary CLI usage agent pauses after HTTP 429
-    /// while the fallback agent still succeeds, by account id.
-    usage_agent_retry_at: std::sync::Mutex<std::collections::BTreeMap<String, i64>>,
+    /// Cooldown and consecutive HTTP 429 count for each account's supplemental
+    /// `claude-cli/*` usage probe, by account id.
+    usage_agent_retry_at: std::sync::Mutex<std::collections::BTreeMap<String, UsageAgentState>>,
     /// Reads of Claude Code's login answer this late (tests).
     #[cfg(test)]
     live_read_delay_ms: std::sync::atomic::AtomicU64,
@@ -2266,39 +2303,76 @@ impl Application {
         token: &str,
         proxy: &str,
     ) -> Result<UsageResponse> {
+        // Default to the legacy User-Agent (`claude-code/*`) for regular usage polling;
+        // supplement with `claude-cli/*` for `cedar_ember` reset metadata using capped
+        // exponential backoff on HTTP 429.
+        let mut legacy = network.usage(api, token, USER_AGENT, proxy).await?;
+        if !(200..=299).contains(&legacy.0) || !needs_supplemental_cedar_ember(&legacy.1) {
+            return Ok(legacy);
+        }
         let backoff = self.card_refresh(Pool::Claude, account_id).backoff;
         let now = now_unix_seconds();
-        let primary_paused = backoff
-            && self
-                .claude
-                .usage_agent_retry_at
-                .lock()
-                .unwrap()
-                .get(account_id)
-                .is_some_and(|&until| until > now);
-        if primary_paused {
-            return network.usage(api, token, USER_AGENT, proxy).await;
+        let existing = self
+            .claude
+            .usage_agent_retry_at
+            .lock()
+            .unwrap()
+            .get(account_id)
+            .copied();
+        if backoff && existing.is_some_and(|state| state.retry_at > now) {
+            return Ok(legacy);
         }
-        let response = network.usage(api, token, USAGE_USER_AGENT, proxy).await?;
-        if response.0 == 429 {
-            let fallback = network.usage(api, token, USER_AGENT, proxy).await?;
-            let mut paused = self.claude.usage_agent_retry_at.lock().unwrap();
-            if backoff && (200..=299).contains(&fallback.0) {
-                let pause = rate_limit_pause(1, response.2);
-                paused.insert(account_id.to_owned(), now_unix_seconds() + pause);
-            } else {
-                paused.remove(account_id);
-            }
-            Ok(fallback)
+        let prev_rate_limits = if backoff {
+            existing.map_or(0, |state| state.rate_limits)
         } else {
-            if (200..=299).contains(&response.0) {
-                self.claude
-                    .usage_agent_retry_at
-                    .lock()
-                    .unwrap()
-                    .remove(account_id);
+            0
+        };
+        match network.usage(api, token, USAGE_USER_AGENT, proxy).await {
+            Ok(supplemental) if (200..=299).contains(&supplemental.0) => {
+                let mut paused = self.claude.usage_agent_retry_at.lock().unwrap();
+                if backoff {
+                    paused.insert(
+                        account_id.to_owned(),
+                        UsageAgentState {
+                            retry_at: now_unix_seconds() + SUPPLEMENTAL_SUCCESS_COOLDOWN,
+                            rate_limits: 0,
+                        },
+                    );
+                } else {
+                    paused.remove(account_id);
+                }
+                merge_supplemental_cedar_ember(&mut legacy.1, &supplemental.1);
+                Ok(legacy)
             }
-            Ok(response)
+            Ok(supplemental) if supplemental.0 == 429 => {
+                let mut paused = self.claude.usage_agent_retry_at.lock().unwrap();
+                if backoff {
+                    let rate_limits = prev_rate_limits.saturating_add(1);
+                    let pause = supplemental_rate_limit_pause(rate_limits, supplemental.2);
+                    paused.insert(
+                        account_id.to_owned(),
+                        UsageAgentState {
+                            retry_at: now_unix_seconds() + pause,
+                            rate_limits,
+                        },
+                    );
+                } else {
+                    paused.remove(account_id);
+                }
+                Ok(legacy)
+            }
+            Ok(_) | Err(_) => {
+                if backoff {
+                    self.claude.usage_agent_retry_at.lock().unwrap().insert(
+                        account_id.to_owned(),
+                        UsageAgentState {
+                            retry_at: now_unix_seconds() + RATE_LIMIT_PAUSE,
+                            rate_limits: prev_rate_limits,
+                        },
+                    );
+                }
+                Ok(legacy)
+            }
         }
     }
     /// Where Claude Code sends a login's OAuth API requests (usage, profile,
