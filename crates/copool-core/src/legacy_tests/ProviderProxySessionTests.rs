@@ -27,7 +27,10 @@ fn testRejectsInvalidProxyRatherThanFallingBack() {
         "http://localhost:65536",
         "http://localhost:80/path",
         "http://localhost:80?q=1",
-        "http://user:password@localhost:80",
+        "http://@localhost:80",
+        "http://:password@localhost:80",
+        "http://user:80@localhost",
+        "http://a@b@localhost:80",
     ] {
         assert!(validate_account_proxy(value).is_err(), "{value}");
     }
@@ -37,6 +40,16 @@ fn testSupportedProtocols() {
     for scheme in ["http", "https", "socks5"] {
         assert!(
             validate_account_proxy(&format!("{scheme}://127.0.0.1:1080"))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            validate_account_proxy(&format!("{scheme}://user@127.0.0.1:1080"))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            validate_account_proxy(&format!("{scheme}://user:password@127.0.0.1:1080"))
                 .unwrap()
                 .is_some()
         );

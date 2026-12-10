@@ -241,15 +241,23 @@ pub(crate) fn validate_account_proxy(value: &str) -> Result<Option<reqwest::Url>
         .split_once("://")
         .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default())
         .unwrap_or_default();
-    let port = authority
-        .rsplit_once(':')
-        .and_then(|(_, port)| port.parse::<u16>().ok());
+    let (userinfo, host_port) = match authority.rsplit_once('@') {
+        Some((userinfo, host_port)) => (Some(userinfo), host_port),
+        None => (None, authority),
+    };
+    let port = host_port.rsplit_once(':').and_then(|(host, port)| {
+        (!host.contains(']') || host.ends_with(']'))
+            .then(|| port.parse::<u16>().ok())
+            .flatten()
+    });
+    let invalid_userinfo = match userinfo {
+        Some(raw) => raw.contains('@') || url.username().is_empty(),
+        None => !url.username().is_empty() || url.password().is_some(),
+    };
     if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h")
         || url.host_str().is_none()
         || !port.is_some_and(|p| p > 0)
-        || authority.contains('@')
-        || !url.username().is_empty()
-        || url.password().is_some()
+        || invalid_userinfo
         || url.query().is_some()
         || url.fragment().is_some()
         || !matches!(url.path(), "" | "/")
@@ -386,17 +394,73 @@ mod account_proxy_tests {
             "http://127.0.0.1:8080",
             "https://127.0.0.1:8080",
             "socks5://127.0.0.1:1080",
+            "http://probe=it@127.0.0.1:8787",
+            "http://probe=it:@127.0.0.1:8787",
+            "http://user:pass@localhost:80",
+            "socks5://user:pass@127.0.0.1:1080",
+            "http://probe=it@[::1]:8787",
         ] {
-            assert!(with_account_proxy(reqwest::Client::builder(), value).is_ok());
+            assert!(
+                with_account_proxy(reqwest::Client::builder(), value).is_ok(),
+                "{value}"
+            );
         }
         for value in [
             "bad",
             "ftp://localhost:21",
-            "http://user:pass@localhost:80",
+            "http://@localhost:80",
+            "http://:pass@localhost:80",
+            "http://user:80@localhost",
+            "http://a@b@localhost:80",
             "http://localhost:80/path",
         ] {
-            assert!(with_account_proxy(reqwest::Client::builder(), value).is_err());
+            assert!(
+                with_account_proxy(reqwest::Client::builder(), value).is_err(),
+                "{value}"
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn account_proxy_sends_basic_proxy_authorization_for_userinfo() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .await;
+            String::from_utf8(request).unwrap()
+        });
+        let client = with_account_proxy(
+            reqwest::Client::builder().timeout(std::time::Duration::from_secs(3)),
+            &format!("http://probe=it@127.0.0.1:{port}"),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        let _ = client.get("https://proxy-auth-test.invalid/").send().await;
+        let connect = server.await.unwrap();
+        assert!(
+            connect.starts_with("CONNECT proxy-auth-test.invalid:443 "),
+            "{connect}"
+        );
+        assert!(
+            connect
+                .to_ascii_lowercase()
+                .contains("proxy-authorization: basic chjvymu9axq6"),
+            "{connect}"
+        );
     }
 }
 
