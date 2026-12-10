@@ -363,10 +363,14 @@ pub(super) async fn remote_usage(
     };
     async fn fetch(candidate: &ProxyCandidate) -> Result<crate::models::UsageSnapshot, Failure> {
         let (token, proxy) = (&candidate.access_token, &candidate.proxy_url);
+        let project = match proxy_form::project(&candidate.auth_json) {
+            Some(project) => Some(project.to_owned()),
+            None => crate::antigravity_cloud::discover_project(&Http, token, proxy).await,
+        };
         let mut usage = fetch_usage(
             &Http,
             token,
-            proxy_form::project(&candidate.auth_json),
+            project.as_deref(),
             proxy,
             crate::utils::now_unix_seconds(),
         )

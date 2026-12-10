@@ -298,6 +298,32 @@ pub(crate) fn status_error(what: &str, status: u16, body: &Value) -> String {
     }
     error
 }
+/// The Cloud Code project of the account's messages, from `loadCodeAssist`.
+pub(crate) fn project(value: &Value) -> Option<String> {
+    value
+        .get("cloudaicompanionProject")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+}
+/// The account's project, asked of `loadCodeAssist` with the desktop client
+/// (the only one it names the project to), as `agy` and OpenQuota ask before
+/// the quota: without it, Cloud Code can refuse a quota summary with 403
+/// `SUBSCRIPTION_REQUIRED`. None when the request fails; the quota request
+/// then goes without it and reports its own error.
+pub(crate) async fn discover_project(
+    network: &dyn Network,
+    token: &str,
+    proxy: &str,
+) -> Option<String> {
+    network
+        .cloud(LOAD_CODE_ASSIST_PATH, token, empty(), &agent(), proxy)
+        .await
+        .ok()
+        .filter(|(status, _)| (200..300).contains(status))
+        .and_then(|(_, body)| project(&body))
+}
 /// Read the explicitly named windows with the CLI client. Cloud Code can omit
 /// Gemini for the desktop client even when its version is current. Per-model
 /// `quotaInfo` is an effective limit with no period: a weekly limit can win,

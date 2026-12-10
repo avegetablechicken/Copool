@@ -716,7 +716,15 @@ impl Application {
         let used = logins
             .use_token(&begun, forced, &proxy, now, |document| async move {
                 let token = pool_login::antigravity::access_token(&document).unwrap_or_default();
-                asked(fetch_usage(network, &token, quota_project, asking, now).await)
+                // A new login has no project yet: learn it first, as agy
+                // does, since the quota summary can refuse a request without it.
+                let project = match quota_project {
+                    Some(project) => Some(project.to_owned()),
+                    None => {
+                        crate::antigravity_cloud::discover_project(network, &token, asking).await
+                    }
+                };
+                asked(fetch_usage(network, &token, project.as_deref(), asking, now).await)
             })
             .await;
         // The account's name and plan, with the token that worked.

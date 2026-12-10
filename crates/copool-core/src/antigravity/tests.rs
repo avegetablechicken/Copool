@@ -89,6 +89,9 @@ struct Fake {
     per_model_gemini: std::sync::atomic::AtomicBool,
     /// `loadCodeAssist` fails, as a server error.
     assist_down: std::sync::atomic::AtomicBool,
+    /// A quota summary without the project is refused with 403
+    /// `SUBSCRIPTION_REQUIRED`, as Cloud Code refuses a new login's.
+    requires_project: std::sync::atomic::AtomicBool,
     /// Renewals rotate the refresh token, as Google may.
     rotates: std::sync::atomic::AtomicBool,
     /// Logins another app gives Antigravity's item during the first call
@@ -135,6 +138,18 @@ impl Network for Fake {
             self.quota_bodies.lock().unwrap().push(body.clone());
             if let Some(reply) = self.quota_reply.lock().unwrap().clone() {
                 return Box::pin(async move { Ok(reply) });
+            }
+            if self
+                .requires_project
+                .load(std::sync::atomic::Ordering::Relaxed)
+                && body.get("project").is_none()
+            {
+                let error = json!({"error": {
+                    "status": "PERMISSION_DENIED",
+                    "message": "You do not have a valid license of this product. (#3501)",
+                    "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SUBSCRIPTION_REQUIRED"}]
+                }});
+                return Box::pin(async move { Ok((403, error)) });
             }
         }
         if let Some((_, error)) = self
@@ -472,10 +487,16 @@ async fn an_imported_login_waits_then_shows_its_quota_name_and_plan() {
     let credits = usage.credits.unwrap();
     assert_eq!(credits.balance.as_deref(), Some("1000"));
     assert!(credits.has_credits);
-    // Every request goes through the account's proxy, as Antigravity's.
+    // Every request goes through the account's proxy, as Antigravity's; a
+    // login with no project yet learns it before its quota, as agy does.
     assert_eq!(
         h.fake.calls(),
         [
+            format!(
+                "{} access-alice {} socks5://127.0.0.1:7",
+                api::LOAD_CODE_ASSIST_PATH,
+                api::agent()
+            ),
             format!(
                 "{} access-alice {} socks5://127.0.0.1:7",
                 api::QUOTA_SUMMARY_PATH,
@@ -1238,6 +1259,50 @@ async fn quota_requests_include_the_known_project_like_the_cli() {
     assert_eq!(
         *fake.quota_bodies.lock().unwrap(),
         [json!({"project": "project-1"}), json!({})]
+    );
+}
+
+// A new login has no project yet, and Cloud Code refuses its quota summary
+// without one; the refresh learns it first, as agy and OpenQuota do, keeps
+// it, and later refreshes send it without asking again.
+#[tokio::test]
+async fn a_new_login_learns_its_project_before_asking_its_quota() {
+    let h = harness(true).await;
+    h.fake
+        .requires_project
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    h.app
+        .import_json(
+            Pool::Antigravity,
+            &login_of("alice", "access-alice", later()).to_string(),
+        )
+        .await
+        .unwrap();
+    let card = cards(&h.app).await.remove(0);
+    assert!(card.usage_error.is_none(), "{:?}", card.usage_error);
+    assert!(card.usage.unwrap().one_week.is_some());
+    let calls = h.fake.calls();
+    assert!(calls[0].starts_with(&format!(
+        "{} access-alice {} ",
+        api::LOAD_CODE_ASSIST_PATH,
+        api::agent()
+    )));
+    assert!(calls[1].starts_with(api::QUOTA_SUMMARY_PATH));
+    assert_eq!(
+        *h.fake.quota_bodies.lock().unwrap(),
+        [json!({"project": "project-1"})]
+    );
+
+    // The project is kept: the next refresh sends it with no discovery first.
+    h.fake.calls.lock().unwrap().clear();
+    h.app
+        .refresh_usage(Pool::Antigravity, &card.id)
+        .await
+        .unwrap();
+    assert!(h.fake.calls()[0].starts_with(api::QUOTA_SUMMARY_PATH));
+    assert_eq!(
+        h.fake.quota_bodies.lock().unwrap().last(),
+        Some(&json!({"project": "project-1"}))
     );
 }
 

@@ -180,15 +180,7 @@ pub(crate) fn sub2api_usage(value: &Value, now: i64) -> Result<UsageSnapshot, St
         Err("Sub2api reports no Antigravity quota windows for this account".into())
     }
 }
-/// The Cloud Code project of the account's messages, from `loadCodeAssist`.
-pub(super) fn project(value: &Value) -> Option<String> {
-    value
-        .get("cloudaicompanionProject")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
-}
+pub(super) use crate::antigravity_cloud::project;
 
 /// The models a hi starts each five-hour window with, from
 /// `fetchAvailableModels`. For the Gemini pool, one of Antigravity's agent
