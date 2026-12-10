@@ -579,9 +579,9 @@
       plan: account.planTag?.label ?? null,
       tags,
       models,
-      // A provider's account without a plan tag or switch has no tag row;
-      // its name's line is then its first.
-      headed: !(grouped && !tags.length && !models),
+      // A card without tags or a model switch has no tag row; its name's
+      // line is then its first.
+      headed: tags.length > 0 || !!models,
       rows: usageRows(windows, thirdParty, ctx),
       compact: compactUsage(account, windows, ctx),
       footer: balance(account.usage, windows.credits, ctx),

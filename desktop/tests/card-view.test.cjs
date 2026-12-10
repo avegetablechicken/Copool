@@ -323,9 +323,11 @@ test("A card's plan tag is the core's label and color, its workspace tag hidden 
     text: "accounts.card.awaiting_first_request",
     title: "accounts.card.awaiting_first_request.help",
   });
-  // A provider's account without tags or switch has no tag row.
+  // A card without tags or switch has no tag row, grouped or not.
   assert.equal(V.cardView({ id: "a", sourceTag: "SUB2API", providerKind: "sub2api" }, context(), true).headed, false);
-  assert.equal(V.cardView({ id: "a", sourceTag: "SUB2API", providerKind: "sub2api" }, context()).headed, true);
+  assert.equal(V.cardView({ id: "a", sourceTag: "SUB2API", providerKind: "sub2api" }, context()).headed, false);
+  assert.equal(V.cardView({ id: "a", email: "dev@example.com" }, context()).headed, false);
+  assert.equal(V.cardView({ id: "a", email: "dev@example.com", isCurrent: true }, context()).headed, true);
 });
 
 test("Sign in again replaces refresh and switch, pinning the workspace only for a workspace tag", () => {
