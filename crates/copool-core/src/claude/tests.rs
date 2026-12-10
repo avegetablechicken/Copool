@@ -1873,10 +1873,7 @@ async fn the_usage_retry_after_a_renewal_falls_back_as_well() {
         .push((200, json!({"five_hour":{"utilization":10}})));
     fake.usage.lock().unwrap().push((429, Value::Null));
     app.refresh_usage(Pool::Claude, &id).await.unwrap();
-    assert_eq!(
-        agents(&fake),
-        [USER_AGENT, USER_AGENT, USAGE_USER_AGENT]
-    );
+    assert_eq!(agents(&fake), [USER_AGENT, USER_AGENT, USAGE_USER_AGENT]);
     assert_eq!(
         usages(&fake),
         ["alice-access", "fresh-access", "fresh-access"]
