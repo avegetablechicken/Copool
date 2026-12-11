@@ -1,5 +1,7 @@
 # Rust 跨平台版本
 
+2026-12-12（Linux Secret Service 静默访问）：Antigravity 使用异步 D-Bus 调用，读取和后台写入最多等待 5 秒，超时后释放等待任务。只有显式操作允许解锁集合或条目、创建条目。后台只更新已解锁的现有条目，读取失败仍按原策略回退到文件。枚举失败不会改用默认集合。x86_64 和 aarch64 Linux musl 目标的核心库与测试代码均已交叉检查，macOS 上的模拟解锁与取消测试通过。未在真实 Linux 钥匙环上交互验证。
+
 2026-12-12（Antigravity 额度与项目）：桌面、CLIProxyAPI 中转和远端共用额度查询流程。首次成功请求额度后，桌面保存此次 `loadCodeAssist` 返回的项目、套餐和积分。已有项目时先查额度，查询套餐失败仍保留原项目与积分。两种 Linux 归档均已重新构建。101 项 Antigravity 测试及独立 daemon 检查通过，使用模拟服务验证首次只查询一次项目、后续服务故障仍能刷新额度。
 
 2026-12-12（远端 Linux 守护进程）：用 Rust 1.100.1、cargo-zigbuild 0.23.4 和 Zig 0.16.0 重新构建 x86_64 与 aarch64 两份静态 musl 归档，包含代理认证、Antigravity 项目查询及此前的文件锁更新。`scripts/build_proxyd_prebuilt.sh` 只在构建成功后记录摘要，失败时返回错误。`python3 scripts/verify_proxyd.py` 在 CI 以及 macOS 和 Windows 默认打包检查中核对源码、归档和 ELF 架构。临时副本验证 CRLF 不影响摘要，源码变动、架构错配和归档字节变动均会报错。未向真实远端部署。

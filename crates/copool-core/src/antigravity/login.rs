@@ -86,83 +86,178 @@ impl LiveStore for SystemStore {
     }
 }
 
-/// go-keyring searches the login collection (or the default alias if it
-/// does not exist) using only service/username. keyring-rs's target=default
-/// lookup and legacy fallback do not have the same collection semantics.
-#[cfg(target_os = "linux")]
-fn with_linux_collection<T: Send + 'static>(
-    call: impl FnOnce(
-            secret_service::blocking::Collection<'_>,
-        ) -> std::result::Result<T, secret_service::Error>
-        + Send
-        + 'static,
-) -> Result<T> {
-    // zbus's blocking interface must not nest its runtime in a Tokio
-    // worker, including spawn_blocking's runtime context.
-    std::thread::spawn(move || {
-        use secret_service::{blocking::SecretService, EncryptionType};
-        let session = SecretService::connect(EncryptionType::Plain).map_err(|e| e.to_string())?;
-        let collection = session.get_all_collections().ok().and_then(|collections| {
-            collections
-                .into_iter()
-                .find(|c| c.collection_path.as_str() == "/org/freedesktop/secrets/collection/login")
-        });
-        let collection = match collection {
-            Some(collection) => collection,
-            None => session
-                .get_default_collection()
-                .map_err(|e| e.to_string())?,
-        };
-        collection.unlock().map_err(|e| e.to_string())?;
-        call(collection).map_err(|e| e.to_string())
-    })
-    .join()
-    .map_err(|_| "The system keyring failed".to_string())?
+/// Checking a lock is silent. Only an explicit action may poll an unlock
+/// request, which can open a Secret Service prompt.
+#[cfg(any(target_os = "linux", test))]
+async fn linux_unlock<E: std::fmt::Display>(
+    access: KeychainAccess,
+    locked: std::result::Result<bool, E>,
+    unlock: impl std::future::Future<Output = std::result::Result<(), E>>,
+) -> Result<()> {
+    if !locked.map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    if access == KeychainAccess::Background {
+        return Err("Secret Service is locked".into());
+    }
+    unlock.await.map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "linux")]
-impl LiveStore for SystemStore {
-    fn read(&self, _: KeychainAccess) -> crate::pool::Response<'_, Option<Vec<u8>>> {
-        Box::pin(async {
-            tokio::task::spawn_blocking(|| {
-                with_linux_collection(|collection| {
-                    let items = collection.search_items(std::collections::HashMap::from([
-                        ("service", SERVICE),
-                        ("username", ACCOUNT),
-                    ]))?;
-                    let Some(item) = items.first() else {
-                        return Ok(None);
-                    };
-                    item.unlock()?;
-                    item.get_secret().map(Some)
-                })
-                .map_err(|e| format!("{ITEM} access failed: {e}"))
-            })
-            .await
-            .map_err(|e| e.to_string())?
-        })
+mod linux {
+    use super::*;
+    use crate::antigravity::storage::ITEM_LIMIT;
+    use secret_service::{Collection, EncryptionType, Item, SecretService};
+    use std::collections::HashMap;
+
+    const CONTENT_TYPE: &str = "text/plain; charset=utf-8";
+
+    fn attributes() -> HashMap<&'static str, &'static str> {
+        HashMap::from([("service", SERVICE), ("username", ACCOUNT)])
     }
 
-    fn write(&self, bytes: Vec<u8>, _: KeychainAccess) -> crate::pool::Response<'_, ()> {
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                with_linux_collection(move |collection| {
-                    collection.create_item(
-                        "Password for 'antigravity' on 'gemini'",
-                        std::collections::HashMap::from([
-                            ("service", SERVICE),
-                            ("username", ACCOUNT),
-                        ]),
-                        &bytes,
-                        true,
-                        "text/plain; charset=utf-8",
-                    )?;
-                    Ok(())
-                })
+    /// go-keyring searches login, using the default alias only if that
+    /// collection is absent. A failed enumeration cannot establish that.
+    async fn collection<'a>(
+        session: &'a SecretService<'_>,
+        access: KeychainAccess,
+    ) -> Result<Collection<'a>> {
+        let collections = session
+            .get_all_collections()
+            .await
+            .map_err(|e| e.to_string())?;
+        let collection = match collections
+            .into_iter()
+            .find(|c| c.collection_path.as_str() == "/org/freedesktop/secrets/collection/login")
+        {
+            Some(found) => found,
+            None => session
+                .get_default_collection()
+                .await
+                .map_err(|e| e.to_string())?,
+        };
+        linux_unlock(access, collection.is_locked().await, collection.unlock()).await?;
+        Ok(collection)
+    }
+
+    async fn first_item<'a>(
+        collection: &'a Collection<'_>,
+        access: KeychainAccess,
+    ) -> Result<Option<Item<'a>>> {
+        let items = collection
+            .search_items(attributes())
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some(item) = items.into_iter().next() else {
+            return Ok(None);
+        };
+        linux_unlock(access, item.is_locked().await, item.unlock()).await?;
+        Ok(Some(item))
+    }
+
+    // Keep the D-Bus futures in the caller's task so the five-second read
+    // timeout drops the pending request without leaving a worker behind.
+    async fn read(access: KeychainAccess) -> Result<Option<Vec<u8>>> {
+        let session = SecretService::connect(EncryptionType::Plain)
+            .await
+            .map_err(|e| e.to_string())?;
+        let collection = collection(&session, access).await?;
+        let Some(item) = first_item(&collection, access).await? else {
+            return Ok(None);
+        };
+        item.get_secret().await.map(Some).map_err(|e| e.to_string())
+    }
+
+    async fn write(bytes: &[u8], access: KeychainAccess) -> Result<()> {
+        let session = SecretService::connect(EncryptionType::Plain)
+            .await
+            .map_err(|e| e.to_string())?;
+        let collection = collection(&session, access).await?;
+        if let Some(item) = first_item(&collection, access).await? {
+            return item
+                .set_secret(bytes, CONTENT_TYPE)
+                .await
+                .map_err(|e| e.to_string());
+        }
+        // CreateItem may prompt even on an unlocked collection.
+        if access == KeychainAccess::Background {
+            return Err("Cannot create a Secret Service item in the background".into());
+        }
+        collection
+            .create_item(
+                "Password for 'antigravity' on 'gemini'",
+                attributes(),
+                bytes,
+                true,
+                CONTENT_TYPE,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    impl LiveStore for SystemStore {
+        fn read(&self, access: KeychainAccess) -> crate::pool::Response<'_, Option<Vec<u8>>> {
+            Box::pin(async move {
+                read(access)
+                    .await
+                    .map_err(|e| format!("{ITEM} access failed: {e}"))
+            })
+        }
+
+        fn write(&self, bytes: Vec<u8>, access: KeychainAccess) -> crate::pool::Response<'_, ()> {
+            Box::pin(async move {
+                let request = write(&bytes, access);
+                match access {
+                    KeychainAccess::Interactive => request.await,
+                    KeychainAccess::Background => {
+                        tokio::time::timeout(ITEM_LIMIT, request)
+                            .await
+                            .map_err(|_| format!("{ITEM} did not answer in time"))?
+                    }
+                }
                 .map_err(|e| format!("Could not write {ITEM}: {e}"))
             })
-            .await
-            .map_err(|e| e.to_string())?
-        })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use KeychainAccess::{Background, Interactive};
+
+    #[tokio::test]
+    async fn only_an_interactive_request_can_unlock_a_locked_collection_or_item() {
+        let calls = std::cell::Cell::new(0);
+        let unlock = || async {
+            calls.set(calls.get() + 1);
+            Ok::<_, &str>(())
+        };
+        for access in [Background, Interactive] {
+            linux_unlock(access, Ok(false), unlock()).await.unwrap();
+            assert_eq!(
+                linux_unlock(access, Err("unavailable"), unlock())
+                    .await
+                    .unwrap_err(),
+                "unavailable"
+            );
+        }
+        assert!(linux_unlock(Background, Ok(true), unlock()).await.is_err());
+        assert_eq!(calls.get(), 0);
+        linux_unlock(Interactive, Ok(true), unlock()).await.unwrap();
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn timing_out_drops_the_pending_unlock() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
+        let pending = linux_unlock(Interactive, Ok(true), receiver);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), pending)
+                .await
+                .is_err()
+        );
+        assert!(sender.is_closed());
     }
 }
