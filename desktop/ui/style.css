@@ -1671,8 +1671,11 @@ input.field,
 .row > input:not(.switch) {
   width: 100%;
   min-width: 0;
-  height: 22px;
-  padding: 0 7px;
+  /* A fixed height makes WebKitGTK clip the text's lowest pixels, dropping
+     underscores; padding around a whole-pixel line keeps the 22px height. */
+  height: auto;
+  padding: 4px 7px;
+  line-height: 14px;
   border: 0;
   border-radius: 5px;
   background: var(--track);
@@ -1706,7 +1709,7 @@ textarea::placeholder {
 }
 
 .number-field input.field {
-  height: 20px;
+  padding-block: 3px;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
