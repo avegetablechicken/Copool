@@ -1857,6 +1857,83 @@ fn stored_document(app: &Application, id: &str) -> Value {
 }
 
 #[tokio::test]
+async fn renewal_leaves_an_independent_file_or_item_alone() {
+    for storage in [Storage::Keychain, Storage::ItemFirst, Storage::Later] {
+        let h = harness(false).await;
+        h.app
+            .set_antigravity_settings(h._dir.path().join("agy/settings.json"));
+        h.app.set_antigravity_storage(storage);
+        let alice = login_of("alice", "access-alice", now_unix_seconds() - 10);
+        h.live.sign_in(&alice);
+        h.app.import_current(Pool::Antigravity).await.unwrap();
+        let id = h.app.antigravity_load().unwrap().accounts[0].id.clone();
+        let path = h.app.antigravity_token_file();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bob = login_of("bob", "access-bob", later() + 600);
+        fs::write(&path, bob.to_string()).unwrap();
+        h.app
+            .refresh_now(Pool::Antigravity, Some(&id))
+            .await
+            .unwrap();
+        assert_eq!(h.fake.renewals(), 1);
+        assert_eq!(fs::read_to_string(&path).unwrap(), bob.to_string());
+        assert_eq!(
+            h.live.document().value["token"]["access_token"],
+            "fresh-refresh-alice"
+        );
+
+        // A file fallback must not overwrite an inaccessible item.
+        h.live.sign_in(&bob);
+        h.live
+            .read_failed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        fs::write(&path, stored_document(&h.app, &id).to_string()).unwrap();
+        h.fake
+            .rotates
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        h.app.renew_now(Pool::Antigravity, &id).await.unwrap();
+        assert_eq!(h.live.document().value, bob);
+        assert_eq!(
+            token_file(&h.app).unwrap().value["token"]["refresh_token"],
+            "rotated-refresh-alice"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rotation_updates_matching_copies_in_their_own_form() {
+    let h = harness(false).await;
+    h.app
+        .set_antigravity_settings(h._dir.path().join("agy/settings.json"));
+    h.app.set_antigravity_storage(Storage::Keychain);
+    let mut alice = login_of("alice", "access-alice", now_unix_seconds() - 10);
+    h.live.sign_in(&alice);
+    h.app.import_current(Pool::Antigravity).await.unwrap();
+    let id = h.app.antigravity_load().unwrap().accounts[0].id.clone();
+    let path = h.app.antigravity_token_file();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    alice["file_setting"] = true.into();
+    fs::write(&path, alice.to_string()).unwrap();
+    h.fake
+        .rotates
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    h.app
+        .refresh_now(Pool::Antigravity, Some(&id))
+        .await
+        .unwrap();
+    let file = token_file(&h.app).unwrap();
+    let item = h.live.document();
+    assert_eq!(
+        file.value["token"]["refresh_token"],
+        "rotated-refresh-alice"
+    );
+    assert_eq!(file.value["token"], item.value["token"]);
+    assert_eq!(file.value["file_setting"], true);
+    assert!(item.value.get("file_setting").is_none());
+    assert!(item.wrapped && !file.wrapped);
+}
+
+#[tokio::test]
 async fn renewing_the_login_antigravity_uses_writes_it_back_in_its_form() {
     for wrapped in [true, false] {
         let h = harness(false).await;

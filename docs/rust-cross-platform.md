@@ -1,5 +1,7 @@
 # Rust 跨平台版本
 
+2026-12-12（Antigravity 续期隔离）：显式切换仍按存储策略同步登录。续期对现有的每份登录分别检查账号和令牌代际，仅更新匹配的副本，保留各自的格式和其他字段。文件模式不访问凭据条目。访问令牌不变时仍写回轮换后的刷新令牌。macOS 核心测试通过 845 项，忽略 2 项，使用模拟登录覆盖两处账号不同、条目不可读、令牌轮换，未操作真实凭据。
+
 2026-12-12（Antigravity 订阅 OAuth 登录来源）：Copool 用自身进程环境判断 agy 会从哪里读取登录（`antigravity/storage.rs`）。Linux 和 macOS 上，`AGY_CLI_FORCE_FILE_TOKEN_STORAGE` 去除首尾空白后为 `1` 或 `true`（忽略大小写）时只用 `~/.gemini/antigravity-cli/antigravity-oauth-token`。只用文件时不访问系统凭据条目，切换和续期都只写文件，缺失时创建。导入只取一份登录。选中的文件缺失、不可读、格式无效分别处理。
 
 - Linux 上，SSH 会话、容器、WSL、无可用 D-Bus 会话总线或最近一小时有钥匙环超时记录时只用文件。其他情况下优先使用 Secret Service 的登录，即使文件里另一个账号的令牌过期更晚。通过 `secret-service` 在 `login` 集合中按 `service=gemini` 和 `username=antigravity` 查第一项，集合缺失时用默认别名，写入使用相同集合和属性。条目缺失、无效、读取失败或 5 秒无响应才回退到文件。超时后写 `cache/antigravity-keyring-unavailable`，按修改时间判断有效期。桌面运行的 Copool 和 SSH 中运行的 agy 仍可能选择不同的登录。

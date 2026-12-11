@@ -198,12 +198,20 @@ pub(crate) trait LoginPool: Sync {
         login: &Self::Login,
         access: KeychainAccess,
     ) -> impl Future<Output = Result<()>> + Send;
-    /// Gives the Live login a renewal of the login it holds, silently: as
-    /// [`LoginPool::write_live`] by default. A pool whose Live login lies in
-    /// more than one place may keep the renewal where it was written though
-    /// another place refuses it, which a switch may not.
-    fn write_renewal(&self, login: &Self::Login) -> impl Future<Output = Result<()>> + Send {
-        self.write_live(login, KeychainAccess::Background)
+    /// Recheck each live copy before renewing it. A switch may replace a
+    /// different login, but a renewal may only update its own generation.
+    fn write_renewal(
+        &self,
+        update: impl Fn(&mut Self::Login) -> bool + Send + Sync,
+    ) -> impl Future<Output = Result<()>> + Send {
+        async move {
+            if let Some(mut live) = self.read_live(KeychainAccess::Background).await? {
+                if update(&mut live) {
+                    self.write_live(&live, KeychainAccess::Background).await?;
+                }
+            }
+            Ok(())
+        }
     }
     fn document(login: &Self::Login) -> &Value;
     fn document_mut(login: &mut Self::Login) -> &mut Value;
@@ -880,25 +888,27 @@ impl<P: LoginPool> Logins<P> {
     /// store keeps the renewal.
     async fn write_back(&self, renewed: &P::Renewed, before: &Value, after: &Value) {
         let access = P::access_token(after);
-        let outcome: Result<()> = async {
-            let Some(mut live) = self.0.read_live(KeychainAccess::Background).await? else {
-                return Ok(());
-            };
-            let document = P::document(&live);
-            // Still the generation renewed, or one the renewal outlasts.
-            let holds_before = P::access_token(document) == P::access_token(before);
-            if !P::same_login(document, before)
-                // The tool renewed it from another refresh token meanwhile.
-                || P::refresh_token(document) != P::refresh_token(before)
-                || !holds_before && P::newer(document, after)
-                || P::access_token(document) == access
-            {
-                return Ok(());
-            }
-            P::apply(renewed, P::document_mut(&mut live));
-            self.0.write_renewal(&live).await
-        }
-        .await;
+        let refresh = P::refresh_token(after);
+        let outcome = self
+            .0
+            .write_renewal(|live| {
+                let document = P::document(live);
+                // Still the generation renewed, or one the renewal outlasts.
+                let holds_before = P::access_token(document) == P::access_token(before);
+                // Even an unchanged access token can accompany a rotated
+                // refresh token. Skip only when both tokens are current.
+                let live_refresh = P::refresh_token(document);
+                if !P::same_login(document, before)
+                    || live_refresh != P::refresh_token(before)
+                    || !holds_before && P::newer(document, after)
+                    || P::access_token(document) == access && live_refresh == refresh
+                {
+                    return false;
+                }
+                P::apply(renewed, P::document_mut(live));
+                true
+            })
+            .await;
         if let Err(error) = outcome {
             log::warn!(
                 "{}'s login was not given the renewal; Copool keeps it: {error}",

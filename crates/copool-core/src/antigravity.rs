@@ -193,14 +193,39 @@ impl LoginPool for AntigravityLogins<'_> {
     }
     /// Write the file first, restoring it if a required item write fails.
     async fn write_live(&self, login: &Document, access: KeychainAccess) -> Result<()> {
-        self.0.antigravity_write_live(login, access, false).await
+        self.0.antigravity_write_live(login, access).await
     }
-    /// Keep a renewal in agy's file even if the item refuses it. The old
-    /// refresh token may already have been spent.
-    async fn write_renewal(&self, login: &Document) -> Result<()> {
-        self.0
-            .antigravity_write_live(login, KeychainAccess::Background, true)
-            .await
+    /// agy may use a different login over SSH. Renew each matching copy
+    /// in its own form, even when the other store is unavailable.
+    async fn write_renewal(
+        &self,
+        update: impl Fn(&mut Document) -> bool + Send + Sync,
+    ) -> Result<()> {
+        let storage = self.0.antigravity_storage().await;
+        let item = self
+            .0
+            .antigravity_read_item(storage, KeychainAccess::Background)
+            .await;
+        let file = self.0.antigravity_token_file_login().and_then(|file| {
+            if let Some(mut file) = file {
+                if update(&mut file) {
+                    self.0.antigravity_save_token_file(&file)?;
+                }
+            }
+            Ok(())
+        });
+        if let Some(mut item) = item? {
+            if update(&mut item) {
+                self.0
+                    .antigravity_live()
+                    .write(
+                        pool_login::antigravity::encode(&item),
+                        KeychainAccess::Background,
+                    )
+                    .await?;
+            }
+        }
+        file
     }
     fn document(login: &Document) -> &Value {
         &login.value
@@ -461,31 +486,8 @@ impl Application {
     /// absent; an error when it cannot be read or is no login.
     async fn antigravity_read_live(&self, access: KeychainAccess) -> Result<Option<Document>> {
         let storage = self.antigravity_storage().await;
-        if let Storage::File(_) = storage {
-            // The item is not asked: agy does not use it here.
-            return self.antigravity_token_file_login();
-        }
-        let live = self.antigravity_live();
-        let read = live.read(access);
-        let read = if storage == Storage::ItemFirst {
-            // agy takes its file when the item does not answer in time.
-            tokio::time::timeout(storage::ITEM_LIMIT, read)
-                .await
-                .unwrap_or_else(|_| {
-                    storage::remember_timeout(&self.antigravity_settings_path());
-                    Err(format!("{} did not answer in time", login::ITEM))
-                })
-        } else {
-            read.await
-        };
-        let item = match read {
-            Ok(None) => Ok(None),
-            Ok(Some(bytes)) => pool_login::antigravity::decode(&bytes)
-                .map(Some)
-                .ok_or(CREDENTIALS_INVALID.to_owned()),
-            Err(error) => Err(error),
-        };
-        if matches!(storage, Storage::ItemFirst | Storage::Keychain) {
+        let item = self.antigravity_read_item(storage, access).await;
+        if storage != Storage::Later {
             if matches!(item, Ok(Some(_))) {
                 return item;
             }
@@ -507,6 +509,36 @@ impl Application {
             }
             (_, Some(file)) => Ok(Some(file)),
             (item, None) => item,
+        }
+    }
+    async fn antigravity_read_item(
+        &self,
+        storage: Storage,
+        access: KeychainAccess,
+    ) -> Result<Option<Document>> {
+        if let Storage::File(_) = storage {
+            // The item is not asked: agy does not use it here.
+            return Ok(None);
+        }
+        let live = self.antigravity_live();
+        let read = live.read(access);
+        let read = if storage == Storage::ItemFirst {
+            // agy takes its file when the item does not answer in time.
+            tokio::time::timeout(storage::ITEM_LIMIT, read)
+                .await
+                .unwrap_or_else(|_| {
+                    storage::remember_timeout(&self.antigravity_settings_path());
+                    Err(format!("{} did not answer in time", login::ITEM))
+                })
+        } else {
+            read.await
+        };
+        match read {
+            Ok(None) => Ok(None),
+            Ok(Some(bytes)) => pool_login::antigravity::decode(&bytes)
+                .map(Some)
+                .ok_or(CREDENTIALS_INVALID.to_owned()),
+            Err(error) => Err(error),
         }
     }
     /// agy's login file, beside its settings: what it reads instead of the
@@ -539,25 +571,22 @@ impl Application {
         document.wrapped = cfg!(target_os = "macos");
         Ok(Some(document))
     }
-    /// Writes agy's login file, then the item; the file is put back should
-    /// the item refuse the login, unless `renewal` keeps it. Where agy keeps
-    /// to its file, the file alone, as agy writes it there.
-    async fn antigravity_write_live(
-        &self,
-        login: &Document,
-        access: KeychainAccess,
-        renewal: bool,
-    ) -> Result<()> {
+    fn antigravity_save_token_file(&self, login: &Document) -> Result<()> {
+        crate::persistence::write_json(&self.antigravity_token_file(), &login.value)
+            .map_err(|e| format!("Could not write agy's login file: {e}"))
+    }
+    /// Only a switch replaces a login. Restore the file if the required
+    /// credential store write fails.
+    async fn antigravity_write_live(&self, login: &Document, access: KeychainAccess) -> Result<()> {
         if let Storage::File(_) = self.antigravity_storage().await {
-            return crate::persistence::write_json(&self.antigravity_token_file(), &login.value)
-                .map_err(|e| format!("Could not write agy's login file: {e}"));
+            return self.antigravity_save_token_file(login);
         }
         let previous = self.antigravity_write_token_file(login)?;
         let written = self
             .antigravity_live()
             .write(pool_login::antigravity::encode(login), access)
             .await;
-        if written.is_err() && !renewal {
+        if written.is_err() {
             if let Some(previous) = previous {
                 self.antigravity_restore_token_file(previous);
             }
@@ -585,8 +614,7 @@ impl Application {
         if previous.is_none() && (cfg!(target_os = "macos") || !agy_ran) {
             return Ok(None);
         }
-        crate::persistence::write_json(&path, &login.value)
-            .map_err(|e| format!("Could not write agy's login file: {e}"))?;
+        self.antigravity_save_token_file(login)?;
         Ok(Some(previous))
     }
     fn antigravity_restore_token_file(&self, previous: Option<Vec<u8>>) {
