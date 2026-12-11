@@ -3,7 +3,7 @@
 //!
 //! On Linux agy decides it once per run (agy 1.5.29, its
 //! `compositeTokenStorage`), from its own environment:
-//! - the file alone when `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is `true`, when
+//! - the file alone when `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is `1` or `true`, when
 //!   its environment has no usable keyring (an SSH session, no D-Bus session
 //!   bus, a container, WSL), or when it recorded a keyring timeout within
 //!   the last hour (`cache/antigravity-keyring-unavailable` beside its
@@ -13,17 +13,20 @@
 //!   read, holds nothing agy could use, or does not answer within five
 //!   seconds.
 //!
-//! Copool decides it the same way from its own environment, as agy started
-//! from it would.
+//! macOS can reuse an unlocked Keychain even over SSH. Let the Keychain
+//! tool handle authorization there, without imposing the Linux timeout.
+//! Copool uses its own process environment, as agy started from it would.
 use std::path::Path;
 use std::time::Duration;
 
 /// Where agy takes its login from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Storage {
-    /// macOS and Windows: the later login of the item and the file.
+    /// Windows: the later login of the item and the file.
     Later,
-    /// Linux, where agy keeps to its file: why.
+    /// macOS: prefer the Keychain, falling back to the file.
+    Keychain,
+    /// Where agy keeps to its file: why.
     File(&'static str),
     /// Linux otherwise: the item, and the file when the item holds no login
     /// agy could use.
@@ -40,18 +43,45 @@ pub(crate) const ITEM_LIMIT: Duration = if cfg!(test) {
 /// How long a recorded keyring timeout keeps agy on its file.
 const MARKER_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const FORCE_FILE: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+const SSH_VARS: [&str; 3] = ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"];
 /// The marker agy leaves after a keyring timeout, beside its settings.
 const MARKER: &str = "cache/antigravity-keyring-unavailable";
 
-/// Where agy, started from this process, takes its login from; `dir` holds
-/// its settings.
-pub(crate) fn current(dir: &Path) -> Storage {
+/// The storage policy before checking for a recent timeout.
+pub(crate) async fn current() -> Storage {
     #[cfg(target_os = "linux")]
-    return decide(&System, dir);
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = dir;
-        Storage::Later
+    return decide(&System);
+    #[cfg(target_os = "macos")]
+    return macos(
+        &std::env::var(FORCE_FILE).unwrap_or_default(),
+        SSH_VARS
+            .into_iter()
+            .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())),
+        &super::security::Security,
+    )
+    .await;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    Storage::Later
+}
+
+impl Storage {
+    /// A recent timeout changes both reads and writes on Linux.
+    pub(super) fn with_timeout_marker(self, settings: &Path) -> Self {
+        if self == Self::ItemFirst
+            && std::fs::metadata(settings.with_file_name(MARKER))
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().unwrap_or_default() < MARKER_LIFETIME)
+        {
+            return Self::File("a recent keyring timeout");
+        }
+        self
+    }
+}
+
+pub(super) fn remember_timeout(settings: &Path) {
+    // agy uses the modification time and ignores the marker's contents.
+    if let Err(error) = crate::persistence::write_json(&settings.with_file_name(MARKER), &true) {
+        log::warn!("Could not record agy's keyring timeout: {error}");
     }
 }
 
@@ -62,25 +92,33 @@ pub(crate) trait Environment {
     fn read(&self, path: &Path) -> Option<String>;
     fn exists(&self, path: &Path) -> bool;
     fn is_socket(&self, path: &Path) -> bool;
-    /// How long ago the file was last modified; zero when in the future.
-    fn age(&self, path: &Path) -> Option<Duration>;
     fn uid(&self) -> u32;
+}
+
+fn forced_file(value: &str) -> bool {
+    let value = value.trim();
+    value == "1" || value.eq_ignore_ascii_case("true")
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) async fn macos(force: &str, ssh: bool, tool: &dyn super::security::Tool) -> Storage {
+    if forced_file(force) {
+        Storage::File(FORCE_FILE)
+    } else if ssh && !super::security::available_over_ssh(tool).await {
+        Storage::File("an SSH session without access to the Keychain")
+    } else {
+        Storage::Keychain
+    }
 }
 
 /// agy's decision on Linux.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn decide(env: &dyn Environment, dir: &Path) -> Storage {
-    if env.var(FORCE_FILE).trim().eq_ignore_ascii_case("true") {
+pub(crate) fn decide(env: &dyn Environment) -> Storage {
+    if forced_file(&env.var(FORCE_FILE)) {
         return Storage::File(FORCE_FILE);
     }
     if let Some(reason) = without_keyring(env) {
         return Storage::File(reason);
-    }
-    if env
-        .age(&dir.join(MARKER))
-        .is_some_and(|age| age < MARKER_LIFETIME)
-    {
-        return Storage::File("a recent keyring timeout");
     }
     Storage::ItemFirst
 }
@@ -109,10 +147,7 @@ fn without_keyring(env: &dyn Environment) -> Option<&'static str> {
             return Some("no D-Bus session bus");
         }
     }
-    if ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"]
-        .into_iter()
-        .any(set)
-    {
+    if SSH_VARS.into_iter().any(set) {
         return Some("an SSH session");
     }
     let wsl = set("WSL_DISTRO_NAME")
@@ -144,10 +179,6 @@ impl Environment for System {
         use std::os::unix::fs::FileTypeExt;
         std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket())
     }
-    fn age(&self, path: &Path) -> Option<Duration> {
-        let modified = std::fs::metadata(path).ok()?.modified().ok()?;
-        Some(modified.elapsed().unwrap_or_default())
-    }
     fn uid(&self) -> u32 {
         // SAFETY: getuid has no preconditions and cannot fail.
         unsafe { libc::getuid() }
@@ -166,7 +197,6 @@ pub(crate) mod tests {
         pub(crate) vars: HashMap<&'static str, &'static str>,
         pub(crate) files: HashMap<PathBuf, String>,
         pub(crate) sockets: Vec<PathBuf>,
-        pub(crate) ages: HashMap<PathBuf, Duration>,
     }
     impl Default for Fake {
         fn default() -> Self {
@@ -174,7 +204,6 @@ pub(crate) mod tests {
                 vars: HashMap::from([("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")]),
                 files: HashMap::new(),
                 sockets: vec![],
-                ages: HashMap::new(),
             }
         }
     }
@@ -191,20 +220,14 @@ pub(crate) mod tests {
         fn is_socket(&self, path: &Path) -> bool {
             self.sockets.iter().any(|socket| socket == path)
         }
-        fn age(&self, path: &Path) -> Option<Duration> {
-            self.ages.get(path).copied()
-        }
         fn uid(&self) -> u32 {
             1000
         }
     }
-    fn dir() -> &'static Path {
-        Path::new("/home/u/.gemini/antigravity-cli")
-    }
 
     #[test]
     fn a_desktop_session_takes_the_item_first() {
-        assert_eq!(decide(&Fake::default(), dir()), Storage::ItemFirst);
+        assert_eq!(decide(&Fake::default()), Storage::ItemFirst);
     }
 
     #[test]
@@ -212,9 +235,9 @@ pub(crate) mod tests {
         let with = |name, value| {
             let mut env = Fake::default();
             env.vars.insert(name, value);
-            decide(&env, dir())
+            decide(&env)
         };
-        for name in ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"] {
+        for name in SSH_VARS {
             assert_eq!(
                 with(name, "10.0.0.2 5000 22"),
                 Storage::File("an SSH session")
@@ -223,28 +246,31 @@ pub(crate) mod tests {
         for name in ["WSL_DISTRO_NAME", "WSL_INTEROP"] {
             assert_eq!(with(name, "Ubuntu"), Storage::File("WSL"));
         }
-        // Set to anything but true, it is not forced.
-        assert_eq!(with(FORCE_FILE, " TRUE "), Storage::File(FORCE_FILE));
-        assert_eq!(with(FORCE_FILE, "1"), Storage::ItemFirst);
+        for value in ["1", "true", " TRUE "] {
+            assert_eq!(with(FORCE_FILE, value), Storage::File(FORCE_FILE));
+        }
+        for value in ["", "0", "false", "yes"] {
+            assert_eq!(with(FORCE_FILE, value), Storage::ItemFirst);
+        }
 
         let mut env = Fake::default();
         env.files.insert("/.dockerenv".into(), String::new());
-        assert_eq!(decide(&env, dir()), Storage::File("a container"));
+        assert_eq!(decide(&env), Storage::File("a container"));
         let mut env = Fake::default();
         env.files.insert(
             "/proc/1/cgroup".into(),
             "0::/kubepods/besteffort/pod1".into(),
         );
-        assert_eq!(decide(&env, dir()), Storage::File("a container"));
+        assert_eq!(decide(&env), Storage::File("a container"));
         env.files
             .insert("/proc/1/cgroup".into(), "0::/init.scope".into());
-        assert_eq!(decide(&env, dir()), Storage::ItemFirst);
+        assert_eq!(decide(&env), Storage::ItemFirst);
         let mut env = Fake::default();
         env.files.insert(
             "/proc/sys/kernel/osrelease".into(),
             "5.15.153.1-Microsoft-standard-WSL2".into(),
         );
-        assert_eq!(decide(&env, dir()), Storage::File("WSL"));
+        assert_eq!(decide(&env), Storage::File("WSL"));
     }
 
     #[test]
@@ -252,26 +278,42 @@ pub(crate) mod tests {
         for address in ["", "none:", "disabled:"] {
             let mut env = Fake::default();
             env.vars.insert("DBUS_SESSION_BUS_ADDRESS", address);
-            assert_eq!(decide(&env, dir()), Storage::File("no D-Bus session bus"));
+            assert_eq!(decide(&env), Storage::File("no D-Bus session bus"));
             env.sockets.push("/run/user/1000/bus".into());
-            assert_eq!(decide(&env, dir()), Storage::ItemFirst);
+            assert_eq!(decide(&env), Storage::ItemFirst);
             env.vars.insert("XDG_RUNTIME_DIR", "/tmp/runtime");
-            assert_eq!(decide(&env, dir()), Storage::File("no D-Bus session bus"));
+            assert_eq!(decide(&env), Storage::File("no D-Bus session bus"));
             env.sockets.push("/tmp/runtime/bus".into());
-            assert_eq!(decide(&env, dir()), Storage::ItemFirst);
+            assert_eq!(decide(&env), Storage::ItemFirst);
         }
     }
 
     #[test]
     fn a_keyring_timeout_keeps_agy_on_its_file_for_an_hour() {
-        let marker = dir().join(MARKER);
-        let mut env = Fake::default();
-        env.ages.insert(marker.clone(), Duration::from_secs(3599));
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        let storage = decide(&Fake::default());
+        assert_eq!(storage.with_timeout_marker(&settings), Storage::ItemFirst);
+        remember_timeout(&settings);
         assert_eq!(
-            decide(&env, dir()),
+            storage.with_timeout_marker(&settings),
             Storage::File("a recent keyring timeout")
         );
-        env.ages.insert(marker, MARKER_LIFETIME);
-        assert_eq!(decide(&env, dir()), Storage::ItemFirst);
+        assert_eq!(
+            Storage::Later.with_timeout_marker(&settings),
+            Storage::Later
+        );
+        assert_eq!(
+            Storage::Keychain.with_timeout_marker(&settings),
+            Storage::Keychain
+        );
+        let marker = std::fs::File::options()
+            .write(true)
+            .open(dir.path().join(MARKER))
+            .unwrap();
+        marker
+            .set_modified(std::time::SystemTime::now() - MARKER_LIFETIME)
+            .unwrap();
+        assert_eq!(storage.with_timeout_marker(&settings), Storage::ItemFirst);
     }
 }

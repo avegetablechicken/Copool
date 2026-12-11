@@ -83,6 +83,18 @@ impl Default for Keychain {
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|a| (*a).to_owned()).collect()
 }
+/// Over SSH, check whether the login Keychain can answer before asking
+/// for the item. The probe requests settings only, never the password.
+pub(super) async fn available_over_ssh(tool: &dyn Tool) -> bool {
+    let probe = tool.run(args(&["show-keychain-info"]), None);
+    matches!(
+        tokio::time::timeout(BACKGROUND_LIMIT, probe).await,
+        Ok(Ok(Output {
+            status: Some(0),
+            ..
+        }))
+    )
+}
 /// The secret: go-keyring's `-w` prints it as text, or in hex when it is
 /// not printable text (an unwrapped login with non-ASCII text, say; agy's
 /// own wrapped logins are always ASCII).
@@ -301,6 +313,20 @@ mod tests {
     }
     fn keychain(fake: &Arc<Fake>) -> Keychain {
         Keychain::new(fake.clone(), Duration::from_millis(50))
+    }
+    #[tokio::test]
+    async fn only_ssh_probes_the_keychain_before_choosing_storage() {
+        use super::super::storage::{macos, Storage};
+        let fake = Fake::default();
+        assert_eq!(macos("", false, &fake).await, Storage::Keychain);
+        for forced in ["1", " TRUE "] {
+            assert!(matches!(macos(forced, true, &fake).await, Storage::File(_)));
+        }
+        assert!(fake.calls().is_empty());
+        fake.statuses.lock().unwrap().extend([1, 0]);
+        assert_eq!(macos("false", true, &fake).await, Storage::Keychain);
+        assert!(matches!(macos("", true, &fake).await, Storage::File(_)));
+        assert_eq!(fake.calls(), vec![(args(&["show-keychain-info"]), None); 2]);
     }
     const READ: [&str; 6] = [
         "find-generic-password",

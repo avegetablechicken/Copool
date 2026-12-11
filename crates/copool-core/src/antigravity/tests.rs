@@ -18,16 +18,21 @@ pub(crate) struct Live {
     /// Reads answer this late with what was there when asked, as a slow
     /// `security` does.
     read_delay_ms: std::sync::atomic::AtomicU64,
+    read_failed: std::sync::atomic::AtomicBool,
 }
 impl LiveStore for Live {
     fn read(&self, _: KeychainAccess) -> Response<'_, Option<Vec<u8>>> {
         *self.reads.lock().unwrap() += 1;
         let bytes = self.bytes.lock().unwrap().clone();
+        let failed = self.read_failed.load(std::sync::atomic::Ordering::Relaxed);
         let delay = self
             .read_delay_ms
             .load(std::sync::atomic::Ordering::Relaxed);
         Box::pin(async move {
             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            if failed {
+                return Err("Keyring unavailable".into());
+            }
             Ok(bytes)
         })
     }
@@ -775,6 +780,175 @@ fn token_file(app: &Application) -> Option<Document> {
 }
 
 #[tokio::test]
+async fn import_current_follows_agy_storage_mode_not_cross_account_expiry() {
+    for storage in [
+        Storage::ItemFirst,
+        Storage::Keychain,
+        Storage::File("an SSH session"),
+    ] {
+        let file_only = matches!(storage, Storage::File(_));
+        for file_later in [false, true] {
+            let h = harness(false).await;
+            h.app
+                .set_antigravity_settings(h._dir.path().join("agy/settings.json"));
+            let mut old = login_of("alice", "access-alice", later());
+            old["id_token_email"] = "alice@gmail.com".into();
+            h.live.sign_in(&old);
+            h.app.import_current(Pool::Antigravity).await.unwrap();
+            let mut new = login_of(
+                "bob",
+                "access-bob",
+                later() + if file_later { 600 } else { -600 },
+            );
+            new["id_token_email"] = "bob@gmail.com".into();
+            let path = h.app.antigravity_token_file();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let bytes = new.to_string().into_bytes();
+            fs::write(&path, &bytes).unwrap();
+            h.app.set_antigravity_storage(storage);
+            let reads = *h.live.reads.lock().unwrap();
+
+            assert_eq!(h.app.import_current(Pool::Antigravity).await.unwrap(), 1);
+            let store = h.app.antigravity_load().unwrap();
+            let current = store
+                .accounts
+                .iter()
+                .find(|a| Some(&a.id) == store.current_account_id.as_ref())
+                .unwrap();
+            assert_eq!(
+                current.email.as_deref(),
+                Some(if file_only {
+                    "bob@gmail.com"
+                } else {
+                    "alice@gmail.com"
+                })
+            );
+            assert_eq!(store.accounts.len(), if file_only { 2 } else { 1 });
+            assert_eq!(
+                *h.live.reads.lock().unwrap() - reads,
+                usize::from(!file_only)
+            );
+            assert_eq!(fs::read(path).unwrap(), bytes);
+            assert_eq!(h.live.writes(), 0);
+            assert!(h.fake.calls().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn file_only_import_does_not_fall_back_to_another_keyring_account() {
+    let h = harness(false).await;
+    h.app
+        .set_antigravity_settings(h._dir.path().join("agy/settings.json"));
+    h.live.sign_in(&login_of("alice", "access-alice", later()));
+    h.app
+        .set_antigravity_storage(Storage::File("an SSH session"));
+    assert_eq!(
+        h.app.import_current(Pool::Antigravity).await.unwrap_err(),
+        LOGIN_NOT_FOUND
+    );
+    let path = h.app.antigravity_token_file();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"not json").unwrap();
+    assert!(h
+        .app
+        .import_current(Pool::Antigravity)
+        .await
+        .unwrap_err()
+        .contains("Invalid Antigravity login file"));
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(h
+        .app
+        .import_current(Pool::Antigravity)
+        .await
+        .unwrap_err()
+        .contains("Could not read Antigravity login file"));
+    assert_eq!(*h.live.reads.lock().unwrap(), 0);
+    assert!(h.app.antigravity_load().unwrap().accounts.is_empty());
+}
+
+#[tokio::test]
+async fn keyring_failure_or_absence_imports_the_file() {
+    for storage in [Storage::ItemFirst, Storage::Keychain] {
+        for state in ["absent", "failed", "invalid"] {
+            let h = harness(false).await;
+            h.app
+                .set_antigravity_settings(h._dir.path().join("agy/settings.json"));
+            h.app.set_antigravity_storage(storage);
+            if state == "failed" {
+                h.live
+                    .read_failed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            if state == "invalid" {
+                *h.live.bytes.lock().unwrap() = Some(b"invalid".to_vec());
+            }
+            let path = h.app.antigravity_token_file();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = login_of("bob", "access-bob", later());
+            fs::write(path, file.to_string()).unwrap();
+            h.app.import_current(Pool::Antigravity).await.unwrap();
+            assert_eq!(h.app.antigravity_load().unwrap().accounts[0].document, file);
+        }
+    }
+}
+
+#[tokio::test]
+async fn macos_keychain_approval_can_take_longer_than_the_linux_timeout() {
+    let h = harness(false).await;
+    h.app
+        .set_antigravity_settings(h._dir.path().join("agy/settings.json"));
+    h.app.set_antigravity_storage(Storage::Keychain);
+    let login = login_of("alice", "access-alice", later());
+    h.live.sign_in(&login);
+    h.live.read_delay_ms.store(
+        storage::ITEM_LIMIT.as_millis() as u64 + 100,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let path = h.app.antigravity_token_file();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        login_of("bob", "access-bob", later() + 600).to_string(),
+    )
+    .unwrap();
+    h.app.import_current(Pool::Antigravity).await.unwrap();
+    assert_eq!(
+        h.app.antigravity_load().unwrap().accounts[0].document,
+        login
+    );
+    assert!(!path
+        .with_file_name("cache/antigravity-keyring-unavailable")
+        .exists());
+}
+
+#[tokio::test]
+async fn keyring_timeout_uses_file_and_remembers_agys_timeout_marker() {
+    let h = harness(false).await;
+    h.app
+        .set_antigravity_settings(h._dir.path().join("agy/settings.json"));
+    h.live.sign_in(&login_of("alice", "access-alice", later()));
+    h.app.set_antigravity_storage(Storage::ItemFirst);
+    h.live.read_delay_ms.store(
+        storage::ITEM_LIMIT.as_millis() as u64 + 100,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let path = h.app.antigravity_token_file();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let file = login_of("bob", "access-bob", later());
+    fs::write(&path, file.to_string()).unwrap();
+    h.app.import_current(Pool::Antigravity).await.unwrap();
+    assert!(matches!(
+        h.app.antigravity_storage().await,
+        Storage::File(_)
+    ));
+    h.app.import_current(Pool::Antigravity).await.unwrap();
+    assert_eq!(*h.live.reads.lock().unwrap(), 1);
+    assert_eq!(h.app.antigravity_load().unwrap().accounts[0].document, file);
+}
+
+#[tokio::test]
 async fn agys_login_file_takes_each_switch_and_its_later_logins_are_followed() {
     let h = harness(true).await;
     for user in ["alice", "bob"] {
@@ -852,7 +1026,7 @@ async fn agys_login_file_takes_each_switch_and_its_later_logins_are_followed() {
         assert_eq!(mode & 0o777, 0o600);
     }
 
-    // agy over SSH renews there, then signs in to bob there: both followed.
+    // Windows follows renewals and new logins in the more recent file.
     let write_file =
         |document: &Value| fs::write(h.app.antigravity_token_file(), document.to_string()).unwrap();
     write_file(&login_of("alice", "renewed-over-ssh", later() + 60));
@@ -1013,9 +1187,28 @@ async fn on_linux_an_item_that_does_not_answer_in_time_gives_way_to_the_file() {
         .read_delay_ms
         .store(limit + 100, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(current(&h).await, [id("bob")]);
+    // Even a responsive keyring is skipped until the marker expires.
     h.live
         .read_delay_ms
         .store(limit / 4, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(current(&h).await, [id("bob")]);
+    h.app
+        .switch_account(Pool::Antigravity, &id("alice"))
+        .await
+        .unwrap();
+    assert_eq!(h.live.writes(), 0);
+    assert_eq!(
+        pool_login::antigravity::refresh_token(&token_file(&h.app).unwrap().value).as_deref(),
+        Some("refresh-alice")
+    );
+    fs::write(&path, login_of("bob", "bob-in-file", later()).to_string()).unwrap();
+    let marker = path.with_file_name("cache/antigravity-keyring-unavailable");
+    fs::File::options()
+        .write(true)
+        .open(marker)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3601))
+        .unwrap();
     assert_eq!(current(&h).await, [id("alice")]);
 }
 

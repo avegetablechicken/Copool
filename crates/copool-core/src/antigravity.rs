@@ -158,8 +158,8 @@ struct Own {
 }
 type Stored = Account<Own>;
 
-/// The Antigravity pool's facts for its store: agy's item in the system's
-/// credential store is its Live login.
+/// The Antigravity pool's facts for its store. The Live login comes from
+/// agy's credential store or token file, as determined by `storage`.
 struct AntigravityLogins<'a>(&'a Application);
 impl LoginPool for AntigravityLogins<'_> {
     type Own = Own;
@@ -191,15 +191,12 @@ impl LoginPool for AntigravityLogins<'_> {
     async fn read_live(&self, access: KeychainAccess) -> Result<Option<Document>> {
         self.0.antigravity_read_live(access).await
     }
-    /// The item and agy's login file alike: the file first, put back
-    /// should the item refuse the login.
+    /// Write the file first, restoring it if a required item write fails.
     async fn write_live(&self, login: &Document, access: KeychainAccess) -> Result<()> {
         self.0.antigravity_write_live(login, access, false).await
     }
-    /// A renewal the item refuses stays in agy's login file all the same,
-    /// its refresh token rotated or not: out of reach of the item, as over
-    /// SSH it may be, the file is the login agy reads, and the later of the
-    /// two is read back.
+    /// Keep a renewal in agy's file even if the item refuses it. The old
+    /// refresh token may already have been spent.
     async fn write_renewal(&self, login: &Document) -> Result<()> {
         self.0
             .antigravity_write_live(login, KeychainAccess::Background, true)
@@ -436,14 +433,14 @@ impl Application {
     fn set_antigravity_settings(&self, path: PathBuf) {
         *self.antigravity.settings.write().unwrap() = path;
     }
-    /// Where agy takes its login from: on Linux as agy started from here
-    /// would decide.
-    fn antigravity_storage(&self) -> Storage {
-        if let Some(storage) = *self.antigravity.storage.read().unwrap() {
-            return storage;
-        }
-        let settings = self.antigravity_settings_path();
-        storage::current(settings.parent().unwrap_or(&settings))
+    /// Where agy started from this process would look for its login.
+    async fn antigravity_storage(&self) -> Storage {
+        let selected = *self.antigravity.storage.read().unwrap();
+        let storage = match selected {
+            Some(storage) => storage,
+            None => storage::current().await,
+        };
+        storage.with_timeout_marker(&self.antigravity_settings_path())
     }
     #[cfg(test)]
     fn set_antigravity_storage(&self, storage: Storage) {
@@ -463,13 +460,10 @@ impl Application {
     /// Antigravity's login, from where agy takes it (`storage`): none when
     /// absent; an error when it cannot be read or is no login.
     async fn antigravity_read_live(&self, access: KeychainAccess) -> Result<Option<Document>> {
-        let storage = self.antigravity_storage();
+        let storage = self.antigravity_storage().await;
         if let Storage::File(_) = storage {
             // The item is not asked: agy does not use it here.
-            return Ok(self.antigravity_token_file_login().map(|mut file| {
-                file.wrapped = cfg!(target_os = "macos");
-                file
-            }));
+            return self.antigravity_token_file_login();
         }
         let live = self.antigravity_live();
         let read = live.read(access);
@@ -477,7 +471,10 @@ impl Application {
             // agy takes its file when the item does not answer in time.
             tokio::time::timeout(storage::ITEM_LIMIT, read)
                 .await
-                .unwrap_or_else(|_| Err(format!("{} did not answer in time", login::ITEM)))
+                .unwrap_or_else(|_| {
+                    storage::remember_timeout(&self.antigravity_settings_path());
+                    Err(format!("{} did not answer in time", login::ITEM))
+                })
         } else {
             read.await
         };
@@ -488,35 +485,28 @@ impl Application {
                 .ok_or(CREDENTIALS_INVALID.to_owned()),
             Err(error) => Err(error),
         };
-        // The item's login, whatever the file holds.
-        if storage == Storage::ItemFirst && matches!(item, Ok(Some(_))) {
-            return item;
-        }
-        // The file holds the document alone: taken, it keeps the form the
-        // item has, or would have.
-        let file = self.antigravity_token_file_login().map(|mut file| {
-            file.wrapped = match &item {
-                Ok(Some(item)) => item.wrapped,
-                _ => cfg!(target_os = "macos"),
+        if matches!(storage, Storage::ItemFirst | Storage::Keychain) {
+            if matches!(item, Ok(Some(_))) {
+                return item;
+            }
+            return match self.antigravity_token_file_login()? {
+                Some(file) => Ok(Some(file)),
+                None => item,
             };
-            file
-        });
-        match storage {
-            Storage::ItemFirst => file.map_or(item, |file| Ok(Some(file))),
-            // macOS and Windows: the later of the two, as agy renews or
-            // signs in to the file over SSH.
-            _ => match (item, file) {
-                (Ok(Some(item)), Some(file)) => Ok(Some(
-                    if <AntigravityLogins as LoginPool>::newer(&file.value, &item.value) {
-                        file
-                    } else {
-                        item
-                    },
-                )),
-                (Ok(item), None) => Ok(item),
-                (Ok(None) | Err(_), Some(file)) => Ok(Some(file)),
-                (Err(error), None) => Err(error),
-            },
+        }
+        // Windows follows the later login. An unusable optional
+        // file leaves the item alone. Keep the item's encoding on renewal.
+        match (item, self.antigravity_token_file_login().ok().flatten()) {
+            (Ok(Some(item)), Some(mut file)) => {
+                if <AntigravityLogins as LoginPool>::newer(&file.value, &item.value) {
+                    file.wrapped = item.wrapped;
+                    Ok(Some(file))
+                } else {
+                    Ok(Some(item))
+                }
+            }
+            (_, Some(file)) => Ok(Some(file)),
+            (item, None) => item,
         }
     }
     /// agy's login file, beside its settings: what it reads instead of the
@@ -526,11 +516,28 @@ impl Application {
         self.antigravity_settings_path()
             .with_file_name(login::TOKEN_FILE)
     }
-    /// The login agy's login file holds; none when there is none, or none
-    /// agy could use.
-    fn antigravity_token_file_login(&self) -> Option<Document> {
-        let bytes = std::fs::read(self.antigravity_token_file()).ok()?;
-        pool_login::antigravity::decode(&bytes)
+    /// A missing file is no login. A selected file that cannot be read or
+    /// decoded must not silently become a successful import of another login.
+    fn antigravity_token_file_login(&self) -> Result<Option<Document>> {
+        let path = self.antigravity_token_file();
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(format!(
+                    "Could not read Antigravity login file {}: {error}",
+                    path.display()
+                ))
+            }
+        };
+        let mut document = pool_login::antigravity::decode(&bytes).ok_or_else(|| {
+            format!(
+                "Invalid Antigravity login file {}: expected JSON with a refresh token",
+                path.display()
+            )
+        })?;
+        document.wrapped = cfg!(target_os = "macos");
+        Ok(Some(document))
     }
     /// Writes agy's login file, then the item; the file is put back should
     /// the item refuse the login, unless `renewal` keeps it. Where agy keeps
@@ -541,7 +548,7 @@ impl Application {
         access: KeychainAccess,
         renewal: bool,
     ) -> Result<()> {
-        if let Storage::File(_) = self.antigravity_storage() {
+        if let Storage::File(_) = self.antigravity_storage().await {
             return crate::persistence::write_json(&self.antigravity_token_file(), &login.value)
                 .map_err(|e| format!("Could not write agy's login file: {e}"));
         }

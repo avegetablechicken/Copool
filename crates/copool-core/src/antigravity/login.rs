@@ -6,11 +6,10 @@
 //! (see `super::security`). A switch writes another account's document there,
 //! in the same form; a renewal of the login it holds updates its tokens in
 //! place, and nothing else. agy also keeps `TOKEN_FILE` beside its
-//! settings. On Linux it takes the file or the item in its own order
-//! (`super::storage`), which the pool follows. On macOS, where agy uses the
-//! file only while the Keychain is locked, and on Windows, the pool writes
-//! both and reads whichever holds the later login. The document itself is
-//! read and written by `crate::pool_login::antigravity`.
+//! settings. The pool follows agy's storage order on Linux and prefers
+//! the Keychain on macOS unless file storage is forced (`super::storage`).
+//! Windows follows the later login. The login document is read and written
+//! by `crate::pool_login::antigravity`.
 use crate::vault::KeychainAccess;
 
 type Result<T> = std::result::Result<T, String>;
@@ -42,27 +41,22 @@ pub(crate) fn system_store() -> std::sync::Arc<dyn LiveStore> {
 /// go-keyring's entry, through the system's keyring API.
 #[cfg(not(target_os = "macos"))]
 pub(crate) struct SystemStore;
-/// go-keyring's entry: on Windows the credential `gemini:antigravity`, on
-/// Linux the Secret Service item of that service and user name.
-#[cfg(not(target_os = "macos"))]
+/// go-keyring's Windows credential `gemini:antigravity`.
+#[cfg(target_os = "windows")]
 fn with_entry<T: Send + 'static>(
     call: impl FnOnce(keyring::Entry) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let entry = || {
-        #[cfg(target_os = "windows")]
         let entry =
             keyring::Entry::new_with_target(&format!("{SERVICE}:{ACCOUNT}"), SERVICE, ACCOUNT);
-        #[cfg(not(target_os = "windows"))]
-        let entry = keyring::Entry::new(SERVICE, ACCOUNT);
         entry.map_err(|e| e.to_string())
     };
-    // keyring's Linux backend must not run on a Tokio thread (see
-    // `crate::credentials`).
+    // Keep native credential calls off the asynchronous worker.
     std::thread::spawn(move || call(entry()?))
         .join()
         .map_err(|_| "The system keyring failed".to_string())?
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
 impl LiveStore for SystemStore {
     fn read(&self, _: KeychainAccess) -> crate::pool::Response<'_, Option<Vec<u8>>> {
         Box::pin(async {
@@ -85,6 +79,87 @@ impl LiveStore for SystemStore {
                         .set_secret(&bytes)
                         .map_err(|e| format!("Could not write {ITEM}: {e}"))
                 })
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        })
+    }
+}
+
+/// go-keyring searches the login collection (or the default alias if it
+/// does not exist) using only service/username. keyring-rs's target=default
+/// lookup and legacy fallback do not have the same collection semantics.
+#[cfg(target_os = "linux")]
+fn with_linux_collection<T: Send + 'static>(
+    call: impl FnOnce(
+            secret_service::blocking::Collection<'_>,
+        ) -> std::result::Result<T, secret_service::Error>
+        + Send
+        + 'static,
+) -> Result<T> {
+    // zbus's blocking interface must not nest its runtime in a Tokio
+    // worker, including spawn_blocking's runtime context.
+    std::thread::spawn(move || {
+        use secret_service::{blocking::SecretService, EncryptionType};
+        let session = SecretService::connect(EncryptionType::Plain).map_err(|e| e.to_string())?;
+        let collection = session.get_all_collections().ok().and_then(|collections| {
+            collections
+                .into_iter()
+                .find(|c| c.collection_path.as_str() == "/org/freedesktop/secrets/collection/login")
+        });
+        let collection = match collection {
+            Some(collection) => collection,
+            None => session
+                .get_default_collection()
+                .map_err(|e| e.to_string())?,
+        };
+        collection.unlock().map_err(|e| e.to_string())?;
+        call(collection).map_err(|e| e.to_string())
+    })
+    .join()
+    .map_err(|_| "The system keyring failed".to_string())?
+}
+
+#[cfg(target_os = "linux")]
+impl LiveStore for SystemStore {
+    fn read(&self, _: KeychainAccess) -> crate::pool::Response<'_, Option<Vec<u8>>> {
+        Box::pin(async {
+            tokio::task::spawn_blocking(|| {
+                with_linux_collection(|collection| {
+                    let items = collection.search_items(std::collections::HashMap::from([
+                        ("service", SERVICE),
+                        ("username", ACCOUNT),
+                    ]))?;
+                    let Some(item) = items.first() else {
+                        return Ok(None);
+                    };
+                    item.unlock()?;
+                    item.get_secret().map(Some)
+                })
+                .map_err(|e| format!("{ITEM} access failed: {e}"))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        })
+    }
+
+    fn write(&self, bytes: Vec<u8>, _: KeychainAccess) -> crate::pool::Response<'_, ()> {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                with_linux_collection(move |collection| {
+                    collection.create_item(
+                        "Password for 'antigravity' on 'gemini'",
+                        std::collections::HashMap::from([
+                            ("service", SERVICE),
+                            ("username", ACCOUNT),
+                        ]),
+                        &bytes,
+                        true,
+                        "text/plain; charset=utf-8",
+                    )?;
+                    Ok(())
+                })
+                .map_err(|e| format!("Could not write {ITEM}: {e}"))
             })
             .await
             .map_err(|e| e.to_string())?
