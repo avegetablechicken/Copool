@@ -917,6 +917,163 @@ async fn agys_login_file_takes_each_switch_and_its_later_logins_are_followed() {
     assert_eq!(fs::read(h.app.antigravity_token_file()).unwrap(), before);
 }
 
+/// Imports alice's and bob's logins; their ids by user.
+async fn alice_and_bob(h: &Harness) -> impl Fn(&str) -> String + '_ {
+    for user in ["alice", "bob"] {
+        h.app
+            .import_json(
+                Pool::Antigravity,
+                &json!({"document": login_of(user, &format!("access-{user}"), later()), "wrapped": false})
+                    .to_string(),
+            )
+            .await
+            .unwrap();
+    }
+    |user: &str| {
+        h.app
+            .antigravity_load()
+            .unwrap()
+            .accounts
+            .into_iter()
+            .find(|a| a.email.as_deref() == Some(format!("{user}@gmail.com").as_str()))
+            .unwrap()
+            .id
+    }
+}
+async fn current(h: &Harness) -> Vec<String> {
+    cards(&h.app)
+        .await
+        .into_iter()
+        .filter(|a| a.is_current)
+        .map(|a| a.id)
+        .collect()
+}
+
+#[tokio::test]
+async fn on_linux_agy_takes_the_item_first_and_its_file_only_without_one() {
+    let h = harness(true).await;
+    h.app.set_antigravity_storage(Storage::ItemFirst);
+    let id = alice_and_bob(&h).await;
+    let write_file = |document: &Value| {
+        let path = h.app.antigravity_token_file();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, document.to_string()).unwrap();
+    };
+    // The item's login, though the file holds a later one.
+    h.live
+        .sign_in_as(&login_of("alice", "access-alice", later()), false);
+    write_file(&login_of("bob", "bob-in-file", later() + 600));
+    assert_eq!(current(&h).await, [id("alice")]);
+
+    // Without a login agy could use in the item, the file's.
+    *h.live.bytes.lock().unwrap() = Some(b"not a login".to_vec());
+    assert_eq!(current(&h).await, [id("bob")]);
+    *h.live.bytes.lock().unwrap() = None;
+    assert_eq!(current(&h).await, [id("bob")]);
+    assert_eq!(
+        pool_login::antigravity::access_token(&stored_document(&h.app, &id("bob"))).as_deref(),
+        Some("bob-in-file")
+    );
+    // Neither holding one: none.
+    fs::remove_file(h.app.antigravity_token_file()).unwrap();
+    assert_eq!(
+        h.app
+            .antigravity_read_live(KeychainAccess::Background)
+            .await
+            .map(|login| login.is_none()),
+        Ok(true)
+    );
+
+    // A switch writes the item, and the file that agy keeps.
+    write_file(&login_of("bob", "bob-in-file", later()));
+    h.app
+        .switch_account(Pool::Antigravity, &id("alice"))
+        .await
+        .unwrap();
+    for document in [h.live.document().value, token_file(&h.app).unwrap().value] {
+        assert_eq!(
+            pool_login::antigravity::refresh_token(&document).as_deref(),
+            Some("refresh-alice")
+        );
+    }
+}
+
+#[tokio::test]
+async fn on_linux_an_item_that_does_not_answer_in_time_gives_way_to_the_file() {
+    let h = harness(true).await;
+    h.app.set_antigravity_storage(Storage::ItemFirst);
+    let id = alice_and_bob(&h).await;
+    h.live
+        .sign_in_as(&login_of("alice", "access-alice", later()), false);
+    let path = h.app.antigravity_token_file();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, login_of("bob", "bob-in-file", later()).to_string()).unwrap();
+    let limit = storage::ITEM_LIMIT.as_millis() as u64;
+    h.live
+        .read_delay_ms
+        .store(limit + 100, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(current(&h).await, [id("bob")]);
+    h.live
+        .read_delay_ms
+        .store(limit / 4, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(current(&h).await, [id("alice")]);
+}
+
+#[tokio::test]
+async fn where_agy_keeps_to_its_file_the_item_is_neither_read_nor_written() {
+    let h = harness(true).await;
+    h.app
+        .set_antigravity_storage(Storage::File("an SSH session"));
+    let id = alice_and_bob(&h).await;
+    h.live
+        .sign_in_as(&login_of("alice", "access-alice", later()), false);
+    let reads = *h.live.reads.lock().unwrap();
+    // No file: no login, though the item holds one.
+    assert_eq!(
+        h.app
+            .antigravity_read_live(KeychainAccess::Background)
+            .await
+            .map(|login| login.is_none()),
+        Ok(true)
+    );
+    // A switch makes the file, agy's login here.
+    h.app
+        .switch_account(Pool::Antigravity, &id("bob"))
+        .await
+        .unwrap();
+    let file = token_file(&h.app).unwrap();
+    assert!(!file.wrapped);
+    assert_eq!(
+        pool_login::antigravity::refresh_token(&file.value).as_deref(),
+        Some("refresh-bob")
+    );
+    assert_eq!(current(&h).await, [id("bob")]);
+    // agy signs in to alice there; the earlier login in the item is not
+    // what it uses.
+    fs::write(
+        h.app.antigravity_token_file(),
+        login_of("alice", "alice-in-file", later() - 600).to_string(),
+    )
+    .unwrap();
+    h.live
+        .sign_in_as(&login_of("bob", "access-bob", later()), false);
+    assert_eq!(current(&h).await, [id("alice")]);
+    // A refused item does not matter here.
+    h.live
+        .refused
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    h.app
+        .switch_account(Pool::Antigravity, &id("bob"))
+        .await
+        .unwrap();
+    assert_eq!(
+        pool_login::antigravity::refresh_token(&token_file(&h.app).unwrap().value).as_deref(),
+        Some("refresh-bob")
+    );
+    assert_eq!(*h.live.reads.lock().unwrap(), reads);
+    assert_eq!(h.live.writes(), 0);
+}
+
 #[tokio::test]
 async fn an_unreadable_agy_login_file_is_left_and_the_item_still_switched() {
     let h = harness(true).await;

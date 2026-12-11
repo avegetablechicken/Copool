@@ -5,10 +5,12 @@
 //! `go-keyring-base64:`, and on macOS reached only through `/usr/bin/security`
 //! (see `super::security`). A switch writes another account's document there,
 //! in the same form; a renewal of the login it holds updates its tokens in
-//! place, and nothing else. Over SSH agy uses `TOKEN_FILE` beside its
-//! settings instead (on macOS only while the Keychain is locked): the pool
-//! writes it alike and reads whichever of the two holds the later login. The document itself is read and written by
-//! `crate::pool_login::antigravity`.
+//! place, and nothing else. agy also keeps `TOKEN_FILE` beside its
+//! settings. On Linux it takes the file or the item in its own order
+//! (`super::storage`), which the pool follows. On macOS, where agy uses the
+//! file only while the Keychain is locked, and on Windows, the pool writes
+//! both and reads whichever holds the later login. The document itself is
+//! read and written by `crate::pool_login::antigravity`.
 use crate::vault::KeychainAccess;
 
 type Result<T> = std::result::Result<T, String>;
