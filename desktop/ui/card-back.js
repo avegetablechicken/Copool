@@ -43,7 +43,7 @@
     /// A blank proxy's placeholder: the shared account proxy it uses, else an
     /// example.
     function proxyPlaceholder(owner) {
-      return sharedProxy(owner) || "http://127.0.0.1:7890";
+      return V.proxyLabel(sharedProxy(owner)) || "http://127.0.0.1:7890";
     }
     /// Turns a card over to its settings (the controller's edit), turning back
     /// any other card being edited.

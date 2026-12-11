@@ -570,6 +570,21 @@ test("Details contain the proxy, relative token expiry and this card's refresh i
   assert.equal(V.details(null, c), "accounts.card.edit");
 });
 
+test("Account, shared and provider proxy hints omit all credentials and keep explicit ports", () => {
+  for (const [proxyUrl, label] of [
+    ["https://user:p%40ss@proxy.example:443", "https://proxy.example:443"],
+    ["http://access-key@localhost:80", "http://localhost:80"],
+    ["socks5h://user:pass@[::1]:1080", "socks5h://[::1]:1080"],
+  ]) {
+    const account = { id: "a", proxyUrl };
+    const expected = `accounts.proxy.title: ${label}`;
+    assert.equal(V.details({ account }, context()), expected);
+    assert.equal(V.details({ account: { id: "b" } }, context({ accountProxy: proxyUrl })), expected);
+    assert.equal(V.details({ group: { accounts: [account] } }, context()), expected);
+    assert.equal(account.proxyUrl, proxyUrl);
+  }
+});
+
 test("Providers and their members show the interval for whether the provider is in use", () => {
   const c = context({ pool: "claude", accountProxy: "socks5://127.0.0.1:7890" });
   const account = { id: "member", sourceTag: "SUB2API", providerKind: "sub2api", refresh: { key: "sub2api:provider", seconds: 180 } };

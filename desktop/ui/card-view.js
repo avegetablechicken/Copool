@@ -141,6 +141,14 @@
       ? tr("accounts.renewal.expired")
       : tr("accounts.renewal.expires_format", expiry.remaining);
   }
+  /// Omit all userinfo from hints, even when the username alone is a
+  /// secret. Preserve the explicit port, including :80 and :443.
+  function proxyLabel(proxy) {
+    const at = proxy.lastIndexOf("@");
+    if (at < 0) return proxy;
+    const scheme = proxy.match(/^(?:https?|socks5h?):\/\//i)?.[0] ?? "";
+    return scheme + proxy.slice(at + 1);
+  }
   /// The edit button's tooltip, kept to the proxy, token lifetime and
   /// configured refresh interval. `target` is { account, grouped } or
   /// { group }, as the card's flip key names it.
@@ -155,7 +163,7 @@
       // A blank proxy uses the shared account proxy; a Sub2api provider's never does.
       const shared = P.isProviderCard(owner) ? "" : ctx.accountProxy || "";
       const proxy = owner.proxyUrl?.trim() || shared;
-      lines.push(!proxy || proxy === "direct://" ? "direct" : `${tr("accounts.proxy.title")}: ${proxy}`);
+      lines.push(!proxy || proxy === "direct://" ? "direct" : `${tr("accounts.proxy.title")}: ${proxyLabel(proxy)}`);
     }
     if (account && !grouped && account.renewal) {
       const token = tokenLabel(account, ctx);
@@ -635,6 +643,7 @@
     paceTitle,
     refreshTitle,
     tokenLabel,
+    proxyLabel,
     details,
     supportsSayHi,
     fiveHourIdle,

@@ -217,6 +217,9 @@ test("a blank card proxy is described and shown as the shared account proxy when
   scope.preferences.accountProxyUrl = " socks5://127.0.0.1:7891 ";
   assert.equal(back.proxyHelp({}), "accounts.proxy.shared_help");
   assert.equal(back.proxyPlaceholder({}), "socks5://127.0.0.1:7891");
+  scope.preferences.accountProxyUrl = "socks5://user:secret@127.0.0.1:7891";
+  assert.equal(back.proxyPlaceholder({}), "socks5://127.0.0.1:7891");
+  assert.equal(scope.preferences.accountProxyUrl, "socks5://user:secret@127.0.0.1:7891");
   // A Sub2api provider's cards never take the shared proxy.
   const provider = { sourceTag: "SUB2API", providerKind: "sub2api" };
   assert.equal(back.proxyHelp(provider), "accounts.proxy.system_help");
