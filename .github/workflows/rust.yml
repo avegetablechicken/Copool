@@ -26,6 +26,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - name: Verify bundled Linux daemons
+        run: python scripts/verify_proxyd.py
       - name: Tests
         run: python scripts/test_rust.py
       - run: cargo build -p copool-desktop --locked

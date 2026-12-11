@@ -1,5 +1,7 @@
 # Rust 跨平台版本
 
+2026-12-12（远端 Linux 守护进程）：用 Rust 1.100.1、cargo-zigbuild 0.23.4 和 Zig 0.16.0 重新构建 x86_64 与 aarch64 两份静态 musl 归档，包含代理认证、Antigravity 项目查询及此前的文件锁更新。`scripts/build_proxyd_prebuilt.sh` 只在构建成功后记录摘要，失败时返回错误。`python3 scripts/verify_proxyd.py` 在 CI 以及 macOS 和 Windows 默认打包检查中核对源码、归档和 ELF 架构。临时副本验证 CRLF 不影响摘要，源码变动、架构错配和归档字节变动均会报错。未向真实远端部署。
+
 2026-12-12（Antigravity 续期隔离）：显式切换仍按存储策略同步登录。续期对现有的每份登录分别检查账号和令牌代际，仅更新匹配的副本，保留各自的格式和其他字段。文件模式不访问凭据条目。访问令牌不变时仍写回轮换后的刷新令牌。macOS 核心测试通过 845 项，忽略 2 项，使用模拟登录覆盖两处账号不同、条目不可读、令牌轮换，未操作真实凭据。
 
 2026-12-12（Antigravity 订阅 OAuth 登录来源）：Copool 用自身进程环境判断 agy 会从哪里读取登录（`antigravity/storage.rs`）。Linux 和 macOS 上，`AGY_CLI_FORCE_FILE_TOKEN_STORAGE` 去除首尾空白后为 `1` 或 `true`（忽略大小写）时只用 `~/.gemini/antigravity-cli/antigravity-oauth-token`。只用文件时不访问系统凭据条目，切换和续期都只写文件，缺失时创建。导入只取一份登录。选中的文件缺失、不可读、格式无效分别处理。

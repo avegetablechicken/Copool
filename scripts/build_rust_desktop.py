@@ -13,7 +13,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from build_common import DESKTOP, run
+from build_common import DESKTOP, ROOT, run
 
 
 def platform_module():
@@ -52,6 +52,8 @@ def main():
 
     platform.prepare(args)
     if not args.skip_checks:
+        if not args.no_bundle and (sys.platform == 'darwin' or os.name == 'nt'):
+            run([sys.executable, ROOT / 'scripts/verify_proxyd.py'])
         check_ui()
     platform.build(args)
 

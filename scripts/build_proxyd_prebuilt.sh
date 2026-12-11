@@ -54,8 +54,8 @@ elif command -v cargo >/dev/null 2>&1; then
 elif [ -n "$RUSTUP_BIN" ] && "$RUSTUP_BIN" run stable cargo --version >/dev/null 2>&1; then
   CARGO_BIN="$RUSTUP_BIN run stable cargo"
 else
-  echo "warning: cargo not found, skipping proxyd prebuilt rebuild"
-  exit 0
+  echo "error: cargo not found" >&2
+  exit 1
 fi
 
 if [ -x "$HOME/.cargo/bin/rustc" ]; then
@@ -74,28 +74,9 @@ fi
 
 mkdir -p "$PREBUILT_DIR" "$ARCHIVE_DIR" "$TARGET_DIR"
 
-# shasum where Perl has it (macOS), sha256sum elsewhere; the same output.
-if command -v shasum >/dev/null 2>&1; then
-  SHA256="shasum -a 256"
-elif command -v sha256sum >/dev/null 2>&1; then
-  SHA256="sha256sum"
-else
-  echo "shasum or sha256sum is required" >&2
-  exit 1
-fi
-
-SOURCE_STAMP="$(mktemp)"
-(
-  cd "$ROOT/resources/proxyd-src"
-  find src proxyd/src -type f -name '*.rs' -exec $SHA256 {} +
-  $SHA256 proxyd/Cargo.toml proxyd/Cargo.lock
-) | LC_ALL=C sort > "$SOURCE_STAMP"
-# sh has no pipefail: a failed hash would leave an empty stamp, which an
-# empty stamp saved by it would then match forever.
-if [ ! -s "$SOURCE_STAMP" ] || ! grep -q 'proxyd/Cargo.lock$' "$SOURCE_STAMP"; then
-  echo "Could not hash the proxyd sources" >&2
-  exit 1
-fi
+VERIFY="$ROOT/scripts/verify_proxyd.py"
+SOURCE_DIGEST="$(python3 "$VERIFY" --source-digest)"
+export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-symbols}"
 
 build_target() {
   target="$1"
@@ -103,43 +84,26 @@ build_target() {
   output_bin="$output_dir/codex-tools-proxyd"
   archive_dir="$ARCHIVE_DIR/$target"
   archive_bin="$archive_dir/codex-tools-proxyd.zlib"
-  stamp_file="$output_dir/.build-stamp"
-  build_failed=0
 
   mkdir -p "$output_dir" "$archive_dir"
 
-  if [ -f "$output_bin" ] && [ -f "$archive_bin" ] && [ -f "$stamp_file" ] && cmp -s "$SOURCE_STAMP" "$stamp_file"; then
+  if python3 "$VERIFY" --local-target "$target" 2>/dev/null; then
     echo "proxyd prebuilt up to date for $target"
     return 0
   fi
 
+  set -- --manifest-path "$MANIFEST" --locked --release --target "$target" --target-dir "$TARGET_DIR"
   if [ -n "$CROSS_BIN" ]; then
     echo "building proxyd with cross for $target"
-    if ! "$CROSS_BIN" build --manifest-path "$MANIFEST" --release --target "$target" --target-dir "$TARGET_DIR"; then
-      build_failed=1
-    fi
+    "$CROSS_BIN" build "$@"
   elif [ -n "$ZIG_BIN" ] && $CARGO_BIN zigbuild --help >/dev/null 2>&1; then
     echo "building proxyd with cargo zigbuild for $target"
-    if ! $CARGO_BIN zigbuild --manifest-path "$MANIFEST" --release --target "$target" --target-dir "$TARGET_DIR"; then
-      build_failed=1
-    fi
+    $CARGO_BIN zigbuild "$@"
   elif [ -n "$CARGO_ZIGBUILD_BIN" ]; then
     echo "building proxyd with cargo-zigbuild for $target"
-    if ! "$CARGO_ZIGBUILD_BIN" --manifest-path "$MANIFEST" --release --target "$target" --target-dir "$TARGET_DIR"; then
-      build_failed=1
-    fi
+    "$CARGO_ZIGBUILD_BIN" zigbuild "$@"
   else
-    echo "warning: no cross-compilation tool available for $target, keeping existing prebuilt"
-    return 0
-  fi
-
-  if [ "$build_failed" -ne 0 ]; then
-    if [ -f "$output_bin" ]; then
-      echo "warning: proxyd rebuild failed for $target, keeping existing prebuilt"
-      return 0
-    fi
-
-    echo "error: proxyd rebuild failed for $target and no existing prebuilt is available"
+    echo "error: no cross-compilation tool available for $target" >&2
     exit 1
   fi
 
@@ -159,10 +123,10 @@ import zlib
 source = pathlib.Path(sys.argv[1]).read_bytes()
 pathlib.Path(sys.argv[2]).write_bytes(zlib.compress(source, level=9))
 PY
-  cp "$SOURCE_STAMP" "$stamp_file"
+  python3 "$VERIFY" --local-target "$target" --record-build "$SOURCE_DIGEST"
 }
 
 build_target "x86_64-unknown-linux-musl"
 build_target "aarch64-unknown-linux-musl"
 
-rm -f "$SOURCE_STAMP"
+python3 "$VERIFY"
