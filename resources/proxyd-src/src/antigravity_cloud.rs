@@ -307,22 +307,33 @@ pub(crate) fn project(value: &Value) -> Option<String> {
         .filter(|p| !p.is_empty())
         .map(str::to_owned)
 }
-/// The account's project, asked of `loadCodeAssist` with the desktop client
-/// (the only one it names the project to), as `agy` and OpenQuota ask before
-/// the quota: without it, Cloud Code can refuse a quota summary with 403
-/// `SUBSCRIPTION_REQUIRED`. None when the request fails; the quota request
-/// then goes without it and reports its own error.
-pub(crate) async fn discover_project(
+/// Ask loadCodeAssist once per token. Its desktop client names the project
+/// needed for a new login's quota; keep that same reply for plan and credits.
+/// With a cached project, ask for quota first so a refused token costs one call.
+pub(crate) async fn usage_with_assist(
     network: &dyn Network,
     token: &str,
+    known_project: Option<&str>,
     proxy: &str,
-) -> Option<String> {
-    network
-        .cloud(LOAD_CODE_ASSIST_PATH, token, empty(), &agent(), proxy)
-        .await
-        .ok()
-        .filter(|(status, _)| (200..300).contains(status))
-        .and_then(|(_, body)| project(&body))
+    now: i64,
+) -> std::result::Result<(UsageSnapshot, Option<Value>), Failure> {
+    let assist = async {
+        network
+            .cloud(LOAD_CODE_ASSIST_PATH, token, empty(), &agent(), proxy)
+            .await
+            .ok()
+            .filter(|(status, _)| (200..300).contains(status))
+            .map(|(_, body)| body)
+    };
+    if let Some(known) = known_project {
+        let usage = fetch_usage(network, token, Some(known), proxy, now).await?;
+        return Ok((usage, assist.await));
+    }
+    let body = assist.await;
+    // A failed discovery still lets quota report its own result.
+    let discovered = body.as_ref().and_then(project);
+    let usage = fetch_usage(network, token, discovered.as_deref(), proxy, now).await?;
+    Ok((usage, body))
 }
 /// Read the explicitly named windows with the CLI client. Cloud Code can omit
 /// Gemini for the desktop client even when its version is current. Per-model

@@ -1,4 +1,5 @@
 use super::*;
+use crate::antigravity_cloud::fetch_usage;
 use crate::{pool::Response, Preferences};
 use serde_json::json;
 use std::fs;
@@ -508,11 +509,6 @@ async fn an_imported_login_waits_then_shows_its_quota_name_and_plan() {
                 crate::proxy_service::antigravity::cli_agent()
             ),
             "identity access-alice".into(),
-            format!(
-                "{} access-alice {} socks5://127.0.0.1:7",
-                api::LOAD_CODE_ASSIST_PATH,
-                api::agent()
-            ),
         ]
     );
     // A refresh that renews nothing writes nothing to Antigravity's login.
@@ -1643,6 +1639,24 @@ async fn a_new_login_learns_its_project_before_asking_its_quota() {
         [json!({"project": "project-1"})]
     );
 
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.starts_with(api::LOAD_CODE_ASSIST_PATH))
+            .count(),
+        1
+    );
+    assert_eq!(
+        h.app.antigravity_load().unwrap().accounts[0]
+            .own
+            .project
+            .as_deref(),
+        Some("project-1")
+    );
+    // If every subsequent assist call fails, the cached project still works.
+    h.fake
+        .assist_down
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     // The project is kept: the next refresh sends it with no discovery first.
     h.fake.calls.lock().unwrap().clear();
     h.app

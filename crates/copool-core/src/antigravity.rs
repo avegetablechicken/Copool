@@ -399,7 +399,7 @@ fn parse_import(content: &str) -> Option<Vec<Document>> {
         .collect()
 }
 
-use crate::antigravity_cloud::{fetch_usage, status_error, Failure, Renewed};
+use crate::antigravity_cloud::{status_error, usage_with_assist, Failure, Renewed};
 /// A usage request's answer, as the store reads it.
 fn asked<T>(answer: std::result::Result<T, Failure>) -> Asked<T> {
     match answer {
@@ -804,48 +804,26 @@ impl Application {
         let used = logins
             .use_token(&begun, forced, &proxy, now, |document| async move {
                 let token = pool_login::antigravity::access_token(&document).unwrap_or_default();
-                // A new login has no project yet: learn it first, as agy
-                // does, since the quota summary can refuse a request without it.
-                let project = match quota_project {
-                    Some(project) => Some(project.to_owned()),
-                    None => {
-                        crate::antigravity_cloud::discover_project(network, &token, asking).await
-                    }
-                };
-                asked(fetch_usage(network, &token, project.as_deref(), asking, now).await)
+                asked(usage_with_assist(network, &token, quota_project, asking, now).await)
             })
             .await;
-        // The account's name and plan, with the token that worked.
-        let token = pool_login::antigravity::access_token(&used.document).unwrap_or_default();
-        let (mut identity, mut plan, mut project) = (None, None, None);
-        // The credits of a successful `loadCodeAssist`; when it fails, the
-        // card keeps those it had.
-        let mut credits = None;
-        if matches!(used.outcome, Ok(Some(_))) {
-            if account.own.google_id.is_none() {
-                identity = network
-                    .identity(&token, &proxy)
-                    .await
-                    .ok()
-                    .filter(|(status, _)| (200..300).contains(status))
-                    .map(|(_, body)| body);
-            }
-            let assist = network
-                .cloud(
-                    api::LOAD_CODE_ASSIST_PATH,
-                    &token,
-                    api::empty(),
-                    &api::agent(),
-                    &proxy,
-                )
+        // Only the successful token's reply belongs to this refresh.
+        let (quota, assist) = match &used.outcome {
+            Ok(Some((usage, assist))) => (Ok(Some(usage.clone())), assist.as_ref()),
+            Ok(None) => (Ok(None), None),
+            Err(error) => (Err(error.clone()), None),
+        };
+        let identity = if matches!(quota, Ok(Some(_))) && account.own.google_id.is_none() {
+            let token = pool_login::antigravity::access_token(&used.document).unwrap_or_default();
+            network
+                .identity(&token, &proxy)
                 .await
                 .ok()
                 .filter(|(status, _)| (200..300).contains(status))
-                .map(|(_, body)| body);
-            plan = assist.as_ref().and_then(api::plan);
-            project = assist.as_ref().and_then(api::project);
-            credits = assist.as_ref().map(api::credits);
-        }
+                .map(|(_, body)| body)
+        } else {
+            None
+        };
         logins
             .record(&begun, &used, |store, index| {
                 let stored = &mut store.accounts[index];
@@ -860,16 +838,16 @@ impl Application {
                         stored.email = Some(email);
                     }
                 }
-                if let Some(plan) = plan {
+                if let Some(plan) = assist.and_then(api::plan) {
                     stored.plan = Some(plan);
                 }
-                if let Some(project) = project {
+                if let Some(project) = assist.and_then(api::project) {
                     stored.own.project = Some(project);
                 }
                 let kept = stored.usage.as_ref().and_then(|u| u.credits.clone());
-                Logins::<AntigravityLogins>::record_usage(stored, &used.outcome, now);
-                if let (Ok(Some(_)), Some(usage)) = (&used.outcome, stored.usage.as_mut()) {
-                    usage.credits = credits.unwrap_or(kept);
+                Logins::<AntigravityLogins>::record_usage(stored, &quota, now);
+                if let (Ok(Some(_)), Some(usage)) = (&quota, stored.usage.as_mut()) {
+                    usage.credits = assist.map(api::credits).unwrap_or(kept);
                 }
                 merge_identified(store, id);
             })

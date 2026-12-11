@@ -358,30 +358,17 @@ pub(super) async fn remote_usage(
     storage: &super::ProxyStorageContext,
     candidate: &ProxyCandidate,
 ) -> Result<crate::models::UsageSnapshot, String> {
-    use crate::antigravity_cloud::{
-        credits, empty, fetch_usage, Failure, Http, Network, LOAD_CODE_ASSIST_PATH,
-    };
+    use crate::antigravity_cloud::{credits, usage_with_assist, Failure, Http};
     async fn fetch(candidate: &ProxyCandidate) -> Result<crate::models::UsageSnapshot, Failure> {
-        let (token, proxy) = (&candidate.access_token, &candidate.proxy_url);
-        let project = match proxy_form::project(&candidate.auth_json) {
-            Some(project) => Some(project.to_owned()),
-            None => crate::antigravity_cloud::discover_project(&Http, token, proxy).await,
-        };
-        let mut usage = fetch_usage(
+        let (mut usage, assist) = usage_with_assist(
             &Http,
-            token,
-            project.as_deref(),
-            proxy,
+            &candidate.access_token,
+            proxy_form::project(&candidate.auth_json),
+            &candidate.proxy_url,
             crate::utils::now_unix_seconds(),
         )
         .await?;
-        // The credits, from `loadCodeAssist`; none when it fails.
-        usage.credits = Http
-            .cloud(LOAD_CODE_ASSIST_PATH, token, empty(), &agent(), proxy)
-            .await
-            .ok()
-            .filter(|(status, _)| (200..300).contains(status))
-            .and_then(|(_, body)| credits(&body));
+        usage.credits = assist.as_ref().and_then(credits);
         Ok(usage)
     }
     let result = match fetch(candidate).await {
