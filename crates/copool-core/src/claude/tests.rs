@@ -420,77 +420,66 @@ fn banked_resets_count_what_unexpired_grants_have_left() {
 }
 
 #[test]
-fn credit_expiries_include_paid_and_promotional_tranches_without_spending_dates() {
-    let a = "2026-12-01T00:00:00Z";
-    let b = "2027-01-01T00:00:00Z";
-    let prepaid = json!({"amount":500, "next_expires_at":a,
-            "tranches":[{"remaining_amount_minor_units":200,"expires_at":b},
-                        {"remaining_amount_minor_units":0,"expires_at":"2026-11-01T00:00:00Z"}],
-            "promo_tranches":[{"remaining_amount_minor_units":300,"expires_at":a},
-                              {"remaining_amount_minor_units":10,"expires_at":"invalid"}]});
-    let extra = json!({"monthly_limit":10000,"used_credits":0});
-    let credits = extra_usage_credits(&extra, &prepaid).unwrap();
-    assert_eq!(
-        credits.expiries,
-        [reset_at(&json!(a)).unwrap(), reset_at(&json!(b)).unwrap()]
-    );
-    assert_eq!(credits.balance.as_deref(), Some("$5.00"));
-    assert!(prepaid_credit_expiries(&json!({"expiry_policy_months":12})).is_empty());
-    assert_eq!(
-        prepaid_credit_expiries(&json!({"next_expires_at":b})),
-        [reset_at(&json!(b)).unwrap()]
-    );
-    let old: CreditSnapshot =
-        serde_json::from_value(json!({"hasCredits":true,"unlimited":false,"balance":"5"})).unwrap();
-    assert!(old.expiries.is_empty());
+fn extra_usage_matches_openquota_for_direct_and_sub2api_accounts() {
+    for (extra, expected) in [
+        (
+            json!({"is_enabled":true,"monthly_limit":4000,"used_credits":1285}),
+            Some((12.85, Some("$27.15"))),
+        ),
+        (
+            json!({"is_enabled":true,"monthly_limit":4000,"used_credits":0}),
+            Some((0.0, Some("$40.00"))),
+        ),
+        (
+            json!({"is_enabled":true,"monthly_limit":null,"used_credits":"1250"}),
+            Some((12.5, None)),
+        ),
+        (
+            json!({"is_enabled":true,"monthly_limit":0,"used_credits":25}),
+            Some((0.25, None)),
+        ),
+        (json!({"is_enabled":true,"used_credits":0}), None),
+        (
+            json!({"is_enabled":false,"disabled_reason":"out_of_credits","monthly_limit":4000,"used_credits":1285}),
+            None,
+        ),
+        (json!({"is_enabled":true,"monthly_limit":4000}), None),
+        (json!({"is_enabled":true,"used_credits":"NaN"}), None),
+        (json!({"used_credits":100}), None),
+        (Value::Null, None),
+    ] {
+        let body = json!({"extra_usage":extra});
+        for snapshot in [
+            usage_snapshot(&body, None, 100).unwrap(),
+            sub2api_usage(&body, 100).unwrap(),
+        ] {
+            let amounts = snapshot.credits.as_ref().map(|credits| {
+                assert!(credits.expiries.is_empty());
+                assert!(!credits.unlimited);
+                (credits.used_dollars.unwrap(), credits.balance.as_deref())
+            });
+            assert_eq!(amounts, expected, "{body}");
+        }
+    }
+    let old: UsageSnapshot = serde_json::from_value(json!({
+        "fetchedAt":1, "credits":{"hasCredits":true,"unlimited":false,"balance":"$7.00"}
+    }))
+    .unwrap();
+    let old = serde_json::to_value(old).unwrap();
+    assert_eq!(old["credits"]["balance"], "$7.00");
+    assert!(old["credits"].get("usedDollars").is_none());
 }
 
 #[test]
-fn extra_usage_credits_are_the_smaller_of_the_limit_remainder_and_the_balance() {
-    // As /api/oauth/usage and /prepaid/credits returned them for a Max account.
-    let extra = json!({"is_enabled":false,"monthly_limit":4000,"used_credits":1285.0,
-            "currency":"USD","decimal_places":2,"disabled_reason":"out_of_credits"});
-    let credits = |extra: &Value, prepaid: Value| {
-        extra_usage_credits(extra, &prepaid).map(|c| (c.balance, c.unlimited, c.has_credits))
-    };
-    let held = |minor: i64| {
-        json!({"amount":-1,"currency":"USD","balance":{"money":null,
-                "credits":{"amount_minor":minor,"exponent":2}},"auto_reload_settings":null})
-    };
-    assert_eq!(
-        credits(&extra, held(0)),
-        Some((Some("$0.00".into()), false, false))
-    );
-    assert_eq!(
-        credits(&extra, held(9000)),
-        Some((Some("$27.15".into()), false, true))
-    );
-    assert_eq!(
-        credits(&extra, held(1000)),
-        Some((Some("$10.00".into()), false, true))
-    );
-    let money = json!({"amount":9000,"currency":"USD","balance":{"money":
-            {"amount_minor":9000,"currency":"USD","exponent":2},"credits":null}});
-    let uncapped = json!({"is_enabled":true,"used_credits":1285,"currency":"EUR"});
-    assert_eq!(
-        credits(&uncapped, money),
-        Some((Some("€90.00".into()), false, true))
-    );
-    // Auto-reload leaves only the limit, and with neither it is unlimited.
-    let reloaded = json!({"amount":200,"auto_reload_settings":{"enabled":true}});
-    assert_eq!(
-        credits(&extra, reloaded.clone()),
-        Some((Some("$27.15".into()), false, true))
-    );
-    assert_eq!(credits(&uncapped, reloaded), Some((None, true, true)));
-    // A bare amount is minor units; without a balance nothing is known.
-    assert_eq!(
-        credits(&extra, json!({"amount":500})),
-        Some((Some("$5.00".into()), false, true))
-    );
-    assert_eq!(credits(&extra, json!({"amount":-1})), None);
-    assert_eq!(credits(&extra, Value::Null), None);
-    assert_eq!(credits(&Value::Null, held(9000)), None);
+fn claude_credits_keep_the_remaining_balance_nonnegative() {
+    for (used, expected) in [(0, "$40.00"), (4000, "$0.00"), (4500, "$0.00")] {
+        let body =
+            json!({"extra_usage":{"is_enabled":true,"monthly_limit":4000,"used_credits":used}});
+        let credits = usage_snapshot(&body, None, 100).unwrap().credits.unwrap();
+        assert_eq!(credits.balance.as_deref(), Some(expected));
+        assert_eq!(credits.has_credits, used < 4000);
+        assert_eq!(credits.used_dollars, Some(f64::from(used) / 100.0));
+    }
 }
 
 #[test]
@@ -550,42 +539,55 @@ async fn usage_clock_offset_survives_storage_without_changing_reset_dates() {
 }
 
 #[tokio::test]
-async fn extra_usage_credits_ask_for_the_balance_through_the_account_proxy() {
+async fn usage_stores_spending_and_remaining_balance_until_disabled() {
+    use axum::{http::Uri, routing::get, Json, Router};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new().route(
+        "/api/oauth/usage",
+        get(|uri: Uri| async move {
+            assert_eq!(uri.query(), Some("cedar_ember=1"));
+            Json(
+                json!({"extra_usage":{"is_enabled":true,"monthly_limit":4000,"used_credits":1285}}),
+            )
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (status, body, _, _) = Http
+        .usage(&base, "test-token", USER_AGENT, "direct://")
+        .await
+        .unwrap();
+    server.abort();
+    assert_eq!(status, 200);
+
     let dir = tempfile::tempdir().unwrap();
     let (app, location, fake) = app(&dir).await;
     sign_in(&location, "alice", LATER);
+    fake.usage.lock().unwrap().extend([
+        (200, body),
+        (
+            200,
+            json!({"cedar_ember":{"eligible":false,"ineligible_reason":"no_grant"}}),
+        ),
+    ]);
     app.claude_import_current().await.unwrap();
-    let id = app.accounts(Pool::Claude).await.unwrap()[0].id.clone();
-    let usage = json!({"five_hour":{"utilization":5},"extra_usage":{"is_enabled":true,
-            "monthly_limit":4000,"used_credits":1285,"currency":"USD","decimal_places":2}});
-    *fake.prepaid.lock().unwrap() = Some(json!({"amount":-1,"balance":{"money":null,
-            "credits":{"amount_minor":1500,"exponent":2}}}));
-    fake.usage.lock().unwrap().push((200, usage.clone()));
-    app.refresh_usage(Pool::Claude, &id).await.unwrap();
-    let credits = |app: &Application| {
-        app.claude_load().unwrap().accounts[0]
-            .usage
-            .as_ref()
-            .unwrap()
-            .credits
-            .as_ref()
-            .and_then(|c| c.balance.clone())
-    };
-    assert_eq!(credits(&app), Some("$15.00".into()));
-    let requests = fake.prepaid_requests.lock().unwrap().clone();
-    let proxy = fake.usage_proxies.lock().unwrap().last().cloned().unwrap();
-    assert_eq!(requests, vec![("org-alice".to_string(), proxy)]);
-    // A failed balance is unknown, and without extra usage it is not asked for.
-    *fake.prepaid.lock().unwrap() = None;
-    fake.usage.lock().unwrap().push((200, usage));
-    app.refresh_usage(Pool::Claude, &id).await.unwrap();
-    assert_eq!(credits(&app), None);
+    let stored = || app.claude_load().unwrap().accounts[0].clone();
+    let usage = serde_json::to_value(stored().usage).unwrap();
+    assert!(usage.get("extraUsage").is_none());
+    assert_eq!(
+        usage["credits"],
+        json!({
+            "hasCredits":true, "unlimited":false, "balance":"$27.15",
+            "usedDollars":12.85
+        })
+    );
+    assert_eq!(usage["remainingResetCount"], 0);
     fake.usage
         .lock()
         .unwrap()
-        .push((200, json!({"five_hour":{"utilization":5}})));
-    app.refresh_usage(Pool::Claude, &id).await.unwrap();
-    assert_eq!(fake.prepaid_requests.lock().unwrap().len(), 2);
+        .push((200, json!({"extra_usage":{"is_enabled":false}})));
+    app.refresh_usage(Pool::Claude, &stored().id).await.unwrap();
+    assert!(stored().usage.unwrap().credits.is_none());
 }
 
 const REFRESH_SECONDS: i64 = 300;
@@ -2655,15 +2657,13 @@ pub(super) struct Fake {
     usage_tokens: Mutex<Vec<String>>,
     usage_agents: Mutex<Vec<String>>,
     usage_proxies: Mutex<Vec<String>>,
-    /// The OAuth API root of each usage, profile and prepaid request.
+    /// The OAuth API root of each usage and profile request.
     api_roots: Mutex<Vec<String>>,
     usage_hooks: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     refresh_hooks: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     refresh_error: Mutex<Option<String>>,
     /// The next token response, instead of the usual one.
     refresh_response: Mutex<Option<Value>>,
-    prepaid: Mutex<Option<Value>>,
-    prepaid_requests: Mutex<Vec<(String, String)>>,
     hellos: Mutex<Vec<(u16, Value)>>,
     hello_requests: Mutex<Vec<(String, String)>>,
     hello_urls: Mutex<Vec<String>>,
@@ -2767,26 +2767,6 @@ impl Network for Fake {
             Ok(
                 json!({"account":{"uuid":"acct-new","email":"new@example.com"},"organization":{"uuid":"org-new","name":"New","organization_type":"claude_max","rate_limit_tier":"default_claude_max_5x"}}),
             )
-        })
-    }
-    fn prepaid<'a>(
-        &'a self,
-        api: &'a str,
-        _: &'a str,
-        org: &'a str,
-        proxy: &'a str,
-    ) -> Response<'a, Value> {
-        Box::pin(async move {
-            self.api_roots.lock().unwrap().push(api.into());
-            self.prepaid_requests
-                .lock()
-                .unwrap()
-                .push((org.into(), proxy.into()));
-            self.prepaid
-                .lock()
-                .unwrap()
-                .clone()
-                .ok_or_else(|| "HTTP 403".to_string())
         })
     }
     fn hello<'a>(
@@ -4070,14 +4050,10 @@ async fn oauth_api_requests_follow_the_custom_oauth_url_as_claude_code_reads_it(
     sign_in(&location, "alice", LATER);
     app.claude_import_current().await.unwrap();
     let id = app.claude_load().unwrap().accounts.remove(0).id;
-    let mut store = app.claude_load().unwrap();
-    store.accounts[0].own.account["organizationUuid"] = "org-alice".into();
-    app.claude_save(&store).unwrap();
-    *fake.prepaid.lock().unwrap() = Some(json!({"amount": 0}));
     fake.usage.lock().unwrap().extend((0..5).map(|_| {
         (
             200,
-            json!({"five_hour": {"utilization": 1}, "extra_usage": {}}),
+            json!({"five_hour":{"utilization":1}, "cedar_ember":{"eligible":true,"grants":[]}}),
         )
     }));
     let roots = |env: Option<&str>, settings: Option<Value>| {
@@ -4092,7 +4068,7 @@ async fn oauth_api_requests_follow_the_custom_oauth_url_as_claude_code_reads_it(
             fake.api_roots.lock().unwrap().clear();
             app.refresh_usage(Pool::Claude, id).await.unwrap();
             let roots = fake.api_roots.lock().unwrap().clone();
-            assert!(roots.len() >= 2, "usage and prepaid: {roots:?}");
+            assert_eq!(roots.len(), 1, "only usage: {roots:?}");
             roots.into_iter().collect::<std::collections::BTreeSet<_>>()
         }
     };

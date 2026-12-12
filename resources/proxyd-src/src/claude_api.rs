@@ -1,7 +1,7 @@
 //! Claude's OAuth API as Claude Code uses it, shared by the app and the
 //! remote daemon: token renewal and the usage of a login.
 #![allow(dead_code)]
-use crate::models::{ResetGrant, ResetKind, UsageSnapshot, UsageWindow};
+use crate::models::{CreditSnapshot, ResetGrant, ResetKind, UsageSnapshot, UsageWindow};
 use crate::pool_login::claude::{apply_tokens, plan, refresh_scope};
 use crate::utils::now_unix_seconds;
 use serde_json::{json, Value};
@@ -16,8 +16,8 @@ pub(crate) const SCOPES: &str =
 /// What a subscription login adds to its API requests.
 pub(crate) const OAUTH_BETA: &str = "oauth-2025-04-20";
 
-// `cedar_ember=1` adds the banked usage-limit resets to the usage response.
-pub(crate) const USAGE_PATH: &str = "/api/oauth/usage?cedar_ember=1&skip_spend=1";
+// Include banked resets and keep extra_usage, which skip_spend would suppress.
+pub(crate) const USAGE_PATH: &str = "/api/oauth/usage?cedar_ember=1";
 
 /// Where Claude Code sends its login's requests without a base URL.
 pub(crate) const API_ROOT: &str = "https://api.anthropic.com";
@@ -189,6 +189,28 @@ fn fable_one_week(body: &Value) -> Option<UsageWindow> {
         })
 }
 
+/// A capped allowance shows even zero spend. Without a positive cap only
+/// positive spending is reported, as in OpenQuota.
+fn credits(extra: &Value) -> Option<CreditSnapshot> {
+    if extra["is_enabled"].as_bool() != Some(true) {
+        return None;
+    }
+    let used_dollars = number(&extra["used_credits"])? / 100.0;
+    let remaining = number(&extra["monthly_limit"])
+        .filter(|limit| *limit > 0.0)
+        .map(|limit| (limit / 100.0 - used_dollars).max(0.0));
+    if used_dollars < 0.0 || (remaining.is_none() && used_dollars == 0.0) {
+        return None;
+    }
+    Some(CreditSnapshot {
+        expiries: Vec::new(),
+        has_credits: remaining.is_some_and(|amount| amount > 0.0),
+        unlimited: false,
+        balance: remaining.map(|amount| format!("${amount:.2}")),
+        used_dollars: Some(used_dollars),
+    })
+}
+
 /// The five-hour and seven-day windows of the OAuth usage response.
 pub(crate) fn usage_snapshot(
     body: &Value,
@@ -222,7 +244,7 @@ pub(crate) fn usage_snapshot(
         five_hour: window("five_hour", FIVE_HOUR_SECONDS),
         one_week: window("seven_day", ONE_WEEK_SECONDS),
         one_month: None,
-        credits: None,
+        credits: credits(&body["extra_usage"]),
         third_party_five_hour: None,
         third_party_one_week: None,
         fable_one_week: fable_one_week(body),

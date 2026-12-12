@@ -8,7 +8,7 @@ use crate::{
         number, reset_at, text, usage_snapshot, UsageResponse, API_ROOT, SIGN_IN_EXPIRED,
         TOKEN_REFRESH_RATE_LIMITED, USAGE_USER_AGENT, USER_AGENT,
     },
-    models::{AccountSummary, CreditSnapshot, Renewal, UsageSnapshot},
+    models::{AccountSummary, Renewal, UsageSnapshot},
     persistence::write_json,
     pool::{Edit, Hello, Pool, PoolOps, Response},
     pool_login::{
@@ -907,74 +907,6 @@ fn merge_identified(store: &mut Store, id: &str) {
     if store.current_account_id.as_deref() == Some(id) {
         store.current_account_id = Some(existing.id.clone());
     }
-}
-
-/// What extra usage has left, as Claude Code counts it: the smaller of the
-/// monthly limit's remainder and the prepaid balance. A missing limit, or a
-/// balance auto-reload tops up, is unbounded; both unbounded is unlimited.
-/// Amounts are in minor units; without a balance nothing is known.
-fn extra_usage_credits(extra: &Value, prepaid: &Value) -> Option<CreditSnapshot> {
-    if !extra.is_object() || !prepaid.is_object() {
-        return None;
-    }
-    let minor = |amount: &Value, exponent: &Value| {
-        Some(number(amount)? / 10f64.powf(number(exponent).unwrap_or(2.0)))
-    };
-    let places = number(&extra["decimal_places"]).unwrap_or(2.0);
-    let limit = number(&extra["monthly_limit"])
-        .map(|limit| (limit - number(&extra["used_credits"]).unwrap_or(0.0)) / 10f64.powf(places));
-    let balance = if prepaid["auto_reload_settings"]["enabled"].as_bool() == Some(true) {
-        None
-    } else {
-        // `amount` is -1 when the balance is held as credits rather than money.
-        let held = &prepaid["balance"];
-        let balance = ["money", "credits"]
-            .iter()
-            .find_map(|kind| minor(&held[*kind]["amount_minor"], &held[*kind]["exponent"]))
-            .or_else(|| {
-                number(&prepaid["amount"])
-                    .filter(|a| *a >= 0.0)
-                    .map(|a| a / 10f64.powf(places))
-            })?;
-        Some(balance)
-    };
-    let left = match (limit, balance) {
-        (Some(limit), Some(balance)) => Some(limit.min(balance)),
-        (limit, balance) => limit.or(balance),
-    }
-    .map(|left| left.max(0.0));
-    let currency = text(&extra["currency"])
-        .or_else(|| text(&prepaid["currency"]))
-        .unwrap_or_else(|| "USD".into());
-    let places = places.clamp(0.0, 4.0) as usize;
-    Some(CreditSnapshot {
-        expiries: prepaid_credit_expiries(prepaid),
-        has_credits: left.is_none_or(|left| left > 0.0),
-        unlimited: left.is_none(),
-        balance: left.map(|amount| match currency.as_str() {
-            "USD" => format!("${amount:.places$}"),
-            "EUR" => format!("€{amount:.places$}"),
-            "GBP" => format!("£{amount:.places$}"),
-            code => format!("{code} {amount:.places$}"),
-        }),
-    })
-}
-/// Paid and promotional tranches have independent expiries. Never infer
-/// these from the monthly spending limit or the subscription renewal date.
-fn prepaid_credit_expiries(prepaid: &Value) -> Vec<i64> {
-    let mut expiries: Vec<i64> = ["tranches", "promo_tranches"]
-        .into_iter()
-        .flat_map(|key| prepaid[key].as_array().into_iter().flatten())
-        .filter(|tranche| {
-            number(&tranche["remaining_amount_minor_units"]).is_none_or(|left| left > 0.0)
-        })
-        .filter_map(|tranche| reset_at(&tranche["expires_at"]))
-        .chain(reset_at(&prepaid["next_expires_at"]))
-        .filter_map(crate::models::displayed_expiry)
-        .collect();
-    expiries.sort_unstable();
-    expiries.dedup();
-    expiries
 }
 
 /// Usage of a Claude account as Sub2api reports it. Sub2api reports an idle
@@ -2266,14 +2198,6 @@ impl Application {
         {
             window.clock_offset_seconds = clock_offset;
         }
-        // Extra usage is paid from the organization's prepaid balance, asked
-        // for through the same proxy.
-        let org = text(&profiled.as_ref().unwrap_or(&account.own.account)["organizationUuid"]);
-        if let (true, Some(org)) = (body["extra_usage"].is_object(), org) {
-            if let Ok(prepaid) = network.prepaid(api, &token, &org, proxy).await {
-                usage.credits = extra_usage_credits(&body["extra_usage"], &prepaid);
-            }
-        }
         Ok(Some(Answer {
             usage,
             usage_body: body,
@@ -2366,8 +2290,8 @@ impl Application {
             }
         }
     }
-    /// Where Claude Code sends a login's OAuth API requests (usage, profile,
-    /// prepaid credits): `CLAUDE_CODE_CUSTOM_OAUTH_URL`, its settings read
+    /// Where Claude Code sends a login's OAuth API requests (usage and profile):
+    /// `CLAUDE_CODE_CUSTOM_OAUTH_URL`, its settings read
     /// again each time, else the API. Claude Code approves only its own
     /// endpoints there; any is accepted here, a relay say. Token renewal and
     /// sign-in stay with the API.

@@ -1,10 +1,14 @@
 # Rust 跨平台版本
 
+2026-12-13（Claude 额度）：卡片保留“额度 / Credits”名称，按 OpenQuota 的规则读取 Claude 返回的 `extra_usage`。`usage.credits.usedDollars` 保存已用金额。有正数月度上限时，`usage.credits.balance` 保存扣除支出后的剩余额度，最低为零。卡片按显示偏好展示已用或剩余金额，悬停显示另一项。没有正数上限时只显示正数支出。未启用（含 `out_of_credits`）、缺少有效读数或没有上限且支出为零时显示“--”。不再请求预付余额，旧缓存中的余额不会当作支出，刷新后更新。重置券次数仍独立显示。
+
+直连账号、CLIProxyAPI 和远端 daemon 查询 `/api/oauth/usage?cedar_ember=1`，与 Sub2api 共用解析器。已重建并校验 Linux x86_64 和 aarch64 两份归档。macOS 上用临时账号和模拟服务验证，前端 277 项在原始文件和 CRLF 副本上均通过。未用真实登录查询，未在 Windows 或 Linux 上实测。
+
 2026-12-13（Codex 重置次数只读核对）：`python3 scripts/check_codex_resets.py`（Python 3.11+）使用当前文件登录，分别查询 `/wham/usage` 和 `/wham/rate-limit-reset-credits`，保留数字 0、`null` 和字段缺失的区别。支持官方地址和本机 Coport 的 HTTPS 路由。macOS 经 Coport 实测两个接口均返回 200，`available_count` 一致且为正，明细中标为 `available` 的条数与之相符。同时摘要的 `applicable_available_count` 和明细的 `total_earned_count` 都是 0，不能用这两个字段判断剩余券数。这次没有测到剩余券数为零的账号。
 
 2026-12-13（Claude 重置次数）：用户通过本机 Coport 实测，同一账号两次查询都返回 HTTP 200、`eligible: false` 和空券列表，普通请求的原因为 `surface`，补充请求的原因为 `no_grant`。桌面端和远端共用的 Rust 解析器将 `no_grant`、`plan`、`account_ineligible` 记为 0 并清除旧券。遇到 `surface`、`cli_version` 或缺失的重置数据时，沿用上次确认的次数并扣除已过期项，无历史则显示“--”。卡片不再根据其他用量窗口推断次数，旧缓存要等查询确认后才显示 0。
 
-在仓库根目录运行 `python3 scripts/check_claude_resets.py`，用 Claude Code 当前的 OAuth 登录只读查询两种客户端标识的结果。加 `--openquota` 可对照 OpenQuota 的查询参数。脚本优先使用 `CLAUDE_CODE_OAUTH_TOKEN`，否则按 Claude Code 的规则读取钥匙串或 `.credentials.json`。仅支持官方接口和本机 Coport 的 `http://127.0.0.1:8787/anthropic` 路由。脚本不续期、不切换账号、不读取 Copool 账号池。
+在仓库根目录运行 `python3 scripts/check_claude_resets.py`，用 Claude Code 当前的 OAuth 登录只读查询两种客户端标识的结果。加 `--openquota` 可使用当前 Copool 和 OpenQuota 的查询参数。脚本优先使用 `CLAUDE_CODE_OAUTH_TOKEN`，否则按 Claude Code 的规则读取钥匙串或 `.credentials.json`。仅支持官方接口和本机 Coport 的 `http://127.0.0.1:8787/anthropic` 路由。脚本不续期、不切换账号、不读取 Copool 账号池。
 
 macOS 上模拟响应验证通过，核心测试 849 项通过、2 项忽略，桌面测试 9 项通过，前端 276 项在原始文件和 CRLF 副本上均通过，诊断脚本 10 项测试在 Python 3.9 和 3.15 上通过。独立 daemon 检查及重置次数回归测试通过，已重建并校验 x86_64 和 aarch64 两份 Linux 归档。未在 Windows 或 Linux 上运行应用。
 

@@ -275,6 +275,9 @@ pub struct CreditSnapshot {
     pub has_credits: bool,
     pub unlimited: bool,
     pub balance: Option<String>,
+    /// Claude's spending. Absent on balance-only readings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_dollars: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

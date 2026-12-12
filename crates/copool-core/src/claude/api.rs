@@ -1,5 +1,5 @@
 //! Anthropic's API as Claude Code reads it: a login's OAuth usage, its
-//! profile and organizations, its renewal, and the hi that starts its
+//! profile, its renewal, and the hi that starts its
 //! five-hour window.
 use super::{hex, Result, HELLO_MODEL};
 use crate::{
@@ -10,7 +10,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 const PROFILE_PATH: &str = "/api/oauth/profile";
-const ORGANIZATIONS_PATH: &str = "/api/oauth/organizations";
 /// Claude Code 2.1.300 in a terminal session. A headless or background
 /// entrypoint (`sdk-cli`, `cli-bg`) is reportedly counted apart from the
 /// five-hour window.
@@ -33,14 +32,6 @@ pub(crate) trait Network: Send + Sync {
         proxy: &'a str,
     ) -> Response<'a, Value>;
     fn profile<'a>(&'a self, api: &'a str, token: &'a str, proxy: &'a str) -> Response<'a, Value>;
-    /// The organization's prepaid balance, which pays for extra usage.
-    fn prepaid<'a>(
-        &'a self,
-        api: &'a str,
-        token: &'a str,
-        org: &'a str,
-        proxy: &'a str,
-    ) -> Response<'a, Value>;
     /// The HTTP status and body of a one-token "hi" to the messages `url`,
     /// as Claude Code says it in a terminal session of the `account` (its
     /// UUID).
@@ -101,33 +92,6 @@ impl Network for Http {
             if !response.status().is_success() {
                 return Err(format!(
                     "Claude profile request failed: HTTP {}",
-                    response.status().as_u16()
-                ));
-            }
-            response.json().await.map_err(request_error)
-        })
-    }
-    fn prepaid<'a>(
-        &'a self,
-        api: &'a str,
-        token: &'a str,
-        org: &'a str,
-        proxy: &'a str,
-    ) -> Response<'a, Value> {
-        Box::pin(async move {
-            let response = client(proxy)?
-                .get(format!("{api}{ORGANIZATIONS_PATH}/{org}/prepaid/credits"))
-                .bearer_auth(token.trim())
-                .header("Accept", "application/json")
-                .header("x-organization-uuid", org)
-                .header("anthropic-beta", "oauth-2025-04-20")
-                .header("anthropic-version", "2023-06-01")
-                .send()
-                .await
-                .map_err(request_error)?;
-            if !response.status().is_success() {
-                return Err(format!(
-                    "Claude prepaid credits request failed: HTTP {}",
                     response.status().as_u16()
                 ));
             }

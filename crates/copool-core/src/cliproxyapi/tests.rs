@@ -280,6 +280,7 @@ async fn claude_usage_retries_a_refused_agent_and_keeps_the_server_clock() {
             200,
             json!({"Date": ["Thu, 01 Jan 2099 00:00:00 GMT"]}),
             json!({"five_hour": {"utilization": 40, "resets_at": "2099-01-01T05:00:00Z"},
+                   "extra_usage": {"is_enabled":true, "used_credits":250, "monthly_limit":1000},
                    "seven_day": {"utilization": 10, "resets_at": "2099-01-07T00:00:00Z"}}),
         )
     });
@@ -292,12 +293,15 @@ async fn claude_usage_retries_a_refused_agent_and_keeps_the_server_clock() {
     let five = usage.five_hour.as_ref().unwrap();
     assert_eq!(five.used_percent, 40.0);
     assert!(five.clock_offset_seconds.is_some());
+    let credits = usage.credits.as_ref().unwrap();
+    assert_eq!(credits.used_dollars, Some(2.5));
+    assert_eq!(credits.balance.as_deref(), Some("$7.50"));
     let relayed = fake.relayed();
     assert_eq!(relayed.len(), 2);
-    assert!(relayed[0]["url"]
-        .as_str()
-        .unwrap()
-        .starts_with("https://api.anthropic.com/api/oauth/usage"));
+    assert_eq!(
+        relayed[0]["url"],
+        "https://api.anthropic.com/api/oauth/usage?cedar_ember=1"
+    );
     assert_eq!(
         header(&relayed[1], "User-Agent"),
         crate::claude_api::USER_AGENT

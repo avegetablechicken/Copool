@@ -663,6 +663,25 @@ test("Credits and resets carry their expiry dates; resets other than full ones a
   assert.notEqual(footer({}, "claude").resets, null);
 });
 
+test("Claude keeps the Credits label for monthly usage, uncapped spend and missing data", () => {
+  const show = (credits, mode = "used") =>
+    V.cardView({ id: "a", usage: { credits } }, context({ pool: "claude", mode })).footer.credits;
+  const capped = { usedDollars: 12.85, balance: "$27.15" };
+  const label = (value, title = null) => ({ text: `accounts.card.credits_format ${value}`, title });
+  const spent = "accounts.window.used_format $12.85";
+  const left = "accounts.window.remaining_format $27.15";
+  assert.deepEqual(show(capped), label(spent, left));
+  assert.deepEqual(show(capped, "remaining"), label(left, spent));
+  assert.equal(show({ ...capped, usedDollars: 0, balance: "$40.00" }).text, label("accounts.window.used_format $0.00").text);
+  assert.equal(show({ ...capped, usedDollars: 45, balance: "$0.00" }, "remaining").text,
+    label("accounts.window.remaining_format $0.00").text);
+  for (const mode of ["used", "remaining"]) {
+    assert.deepEqual(show({ usedDollars: 12.85, balance: null }, mode), label(spent));
+    assert.deepEqual(show({ balance: "$10.00", expiries: [NOW + 60] }, mode), label("--"));
+    assert.deepEqual(show(undefined, mode), label("--"));
+  }
+});
+
 test("Claude cards show confirmed zero but keep unknown resets unavailable even with usage", () => {
   const usage = { fiveHour: window(0), oneWeek: window(25), remainingResetCount: null, resetExpiries: [] };
   const resets = (overrides = {}, pool = "claude") =>

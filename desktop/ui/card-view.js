@@ -319,6 +319,18 @@
         : item(P.displayPercent(account.usage?.oneWeek, mode), "1w"),
     ];
   }
+  /// Claude credits follow the usage display mode. The other reading goes in the tooltip.
+  /// Without a cap only spending is known, even in remaining mode.
+  function claudeCredits(credits, { mode, tr }) {
+    const { usedDollars: used, balance } = credits ?? {};
+    const label = (value, title = null) => ({ text: tr("accounts.card.credits_format", value), title });
+    if (!Number.isFinite(used)) return label("--");
+    const spent = tr("accounts.window.used_format", `$${used.toFixed(2)}`);
+    if (balance == null) return label(spent);
+    const left = tr("accounts.window.remaining_format", balance);
+    return mode === "remaining" ? label(left, spent) : label(spent, left);
+  }
+
   /// The footer's credits and, where the pool banks them, resets, each with
   /// the expiry dates as its tooltip, and the notice of resets other than
   /// full ones. A negative reset count is unavailable, as in
@@ -335,7 +347,7 @@
     const value = String(credits ?? "").trim();
     const hasCredits = value !== "" && value !== "--" && (!/\d/.test(value) || /[1-9]/.test(value));
     const footer = {
-      credits: {
+      credits: ctx.pool === "claude" ? claudeCredits(usage?.credits, ctx) : {
         text: tr("accounts.card.credits_format", credits === "unlimited" ? tr("accounts.card.unlimited") : credits),
         title: hasCredits
           ? (dates.creditDates.length ? dates.creditDates.map(expiry).join("\n") : expiry(null))
