@@ -196,10 +196,11 @@ fn reset_retention_distinguishes_client_capability_from_revocation() {
     }
     for block in [
         json!({"eligible": false}),
-        json!({"eligible": false, "ineligible_reason": "plan"}),
-        json!({"eligible": false, "ineligible_reason": "unknown"}),
+        json!({"eligible": false, "ineligible_reason": "unknown", "grants": []}),
+        json!({"ineligible_reason": "no_grant", "grants": []}),
         json!({"eligible": true}),
         json!({"eligible": true, "grants": "invalid"}),
+        json!({"eligible": true, "grants": [{}]}),
         json!([]),
         json!("invalid"),
     ] {
@@ -211,10 +212,21 @@ fn reset_retention_distinguishes_client_capability_from_revocation() {
         assert!(latest.reset_expiries.is_empty());
         assert_eq!(latest.resets_last_confirmed_at, None);
     }
-    let body = json!({"cedar_ember": {"eligible": true, "grants": []}});
-    let mut latest = usage_snapshot(&body, None, 30).unwrap();
-    retain_known_resets(&mut latest, Some(&previous), &body);
-    assert_eq!(latest.remaining_reset_count, Some(0));
+    for block in [
+        json!({"eligible": true, "grants": []}),
+        json!({"eligible": false, "ineligible_reason": "no_grant", "grants": []}),
+        json!({"eligible": false, "ineligible_reason": "plan"}),
+        json!({"eligible": false, "ineligible_reason": "account_ineligible"}),
+    ] {
+        let body = json!({"cedar_ember": block});
+        let mut latest = usage_snapshot(&body, None, 30).unwrap();
+        assert_eq!(latest.remaining_reset_count, Some(0), "{body}");
+        retain_known_resets(&mut latest, Some(&previous), &body);
+        assert_eq!(latest.remaining_reset_count, Some(0), "{body}");
+        assert!(latest.reset_grants.is_empty());
+        assert!(latest.reset_expiries.is_empty());
+        assert_eq!(latest.resets_last_confirmed_at, None);
+    }
 }
 
 #[tokio::test]
@@ -229,9 +241,12 @@ async fn explicit_reset_revocation_clears_the_saved_inventory() {
     app.claude_import_current().await.unwrap();
     let stored = || app.claude_load().unwrap().accounts[0].clone();
     let id = stored().id;
-    for block in [
-        json!({"eligible": false, "ineligible_reason": "plan"}),
-        json!({"eligible": false}),
+    for (block, expected) in [
+        (
+            json!({"eligible": false, "ineligible_reason": "plan"}),
+            Some(0),
+        ),
+        (json!({"eligible": false}), None),
     ] {
         fake.usage.lock().unwrap().push((200, inventory.clone()));
         app.refresh_usage(Pool::Claude, &id).await.unwrap();
@@ -242,10 +257,39 @@ async fn explicit_reset_revocation_clears_the_saved_inventory() {
             .push((200, json!({"cedar_ember": block})));
         app.refresh_usage(Pool::Claude, &id).await.unwrap();
         let usage = stored().usage.unwrap();
-        assert_eq!(usage.remaining_reset_count, None);
+        assert_eq!(usage.remaining_reset_count, expected);
         assert!(usage.reset_grants.is_empty());
         assert_eq!(usage.resets_last_confirmed_at, None);
     }
+}
+
+#[tokio::test]
+async fn supplemental_no_grant_confirms_zero_across_later_surface_responses() {
+    // Both clients returned an empty grants array for the same account.
+    let dir = tempfile::tempdir().unwrap();
+    let (app, location, fake) = app(&dir).await;
+    sign_in(&location, "alice", LATER);
+    let response = |reason| {
+        json!({
+            "five_hour": {"utilization": 12},
+            "cedar_ember": {"eligible": false, "ineligible_reason": reason, "grants": []}
+        })
+    };
+    fake.usage.lock().unwrap().extend([
+        (200, response("surface")),
+        (200, response("no_grant")),
+        (200, response("surface")),
+    ]);
+    app.claude_import_current().await.unwrap();
+    let stored = || app.claude_load().unwrap().accounts[0].clone();
+    let first = stored().usage.unwrap();
+    assert_eq!(first.remaining_reset_count, Some(0));
+    assert_eq!(first.resets_last_confirmed_at, None);
+    app.refresh_usage(Pool::Claude, &stored().id).await.unwrap();
+    let next = stored().usage.unwrap();
+    assert_eq!(next.remaining_reset_count, Some(0));
+    assert_eq!(next.resets_last_confirmed_at, Some(first.fetched_at));
+    assert_eq!(agents(&fake), [USER_AGENT, USAGE_USER_AGENT, USER_AGENT]);
 }
 
 #[test]

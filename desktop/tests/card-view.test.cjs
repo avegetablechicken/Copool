@@ -663,16 +663,16 @@ test("Credits and resets carry their expiry dates; resets other than full ones a
   assert.notEqual(footer({}, "claude").resets, null);
 });
 
-test("A direct Claude card with usage and an empty reset balance shows zero", () => {
+test("Claude cards show confirmed zero but keep unknown resets unavailable even with usage", () => {
   const usage = { fiveHour: window(0), oneWeek: window(25), remainingResetCount: null, resetExpiries: [] };
   const resets = (overrides = {}, pool = "claude") =>
     V.cardView({ id: "a", usage, ...overrides }, context({ pool })).footer.resets;
   const zero = { text: "accounts.card.remaining_resets_format 0", title: null };
-  assert.deepEqual(resets(), zero);
-  assert.equal(usage.remainingResetCount, null);
   assert.deepEqual(resets({ usage: { ...usage, remainingResetCount: 0 } }), zero);
   assert.equal(resets({ usage: { ...usage, remainingResetCount: 2 } }).text, "accounts.card.remaining_resets_format 2");
   const unavailable = { text: "accounts.card.resets_unavailable_format --", title: null };
+  assert.deepEqual(resets(), unavailable);
+  assert.equal(usage.remainingResetCount, null);
   for (const overrides of [
     { usage: null },
     { usage: { remainingResetCount: null, resetExpiries: [] } },

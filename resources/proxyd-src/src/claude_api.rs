@@ -229,26 +229,24 @@ pub(crate) fn usage_snapshot(
     })
 }
 
-/// Retain unexpired inventory only when it was omitted (absent or null) or
-/// the caller lacks the capability to read it. Explicit revocation and
-/// malformed reset metadata supersede the old inventory, even though their
-/// new count is unknown.
+/// A different client may see the grants. Until then, keep the last reading.
+pub(crate) fn resets_unavailable_to_client(body: &Value) -> bool {
+    let block = &body["cedar_ember"];
+    block.is_null()
+        || (block["eligible"] == false
+            && matches!(
+                block["ineligible_reason"].as_str().map(str::trim),
+                Some("cli_version" | "surface")
+            ))
+}
+
+/// Only a missing or client-restricted reading can inherit prior grants.
 pub(crate) fn retain_known_resets(
     latest: &mut UsageSnapshot,
     previous: Option<&UsageSnapshot>,
     body: &Value,
 ) {
-    let unavailable_to_client = match body.get("cedar_ember") {
-        None | Some(Value::Null) => true,
-        Some(block) => {
-            block["eligible"].as_bool() == Some(false)
-                && block["ineligible_reason"]
-                    .as_str()
-                    .map(str::trim)
-                    .is_some_and(|reason| matches!(reason, "cli_version" | "surface"))
-        }
-    };
-    if latest.remaining_reset_count.is_some() || !unavailable_to_client {
+    if latest.remaining_reset_count.is_some() || !resets_unavailable_to_client(body) {
         return;
     }
     let Some((previous, count)) = previous.and_then(|p| {
@@ -286,17 +284,19 @@ pub(crate) fn retain_known_resets(
     latest.remaining_reset_count = Some(remaining);
 }
 
-/// The usage-limit resets the account has banked: what its unexpired grants
-/// have left, as claude.ai shows them. An ineligible block has no inventory;
-/// `retain_known_resets` uses its reason to decide whether old data survives.
-/// The expiry dates are earliest first: each reset a grant has left ends
-/// with that grant. Grant ids, which spend a reset, are never read.
 /// The most resets counted, far more than an account is given: a larger
 /// count is no account's.
 const MAX_RESETS: f64 = 1000.0;
+
+/// Remaining resets and their expiries, earliest first. Grant IDs are never read.
 pub(crate) fn banked_resets(block: &Value, now: i64) -> Option<(i64, Vec<i64>, Vec<ResetGrant>)> {
-    if block["eligible"].as_bool() != Some(true) {
-        return None;
+    if !block["eligible"].as_bool()? {
+        // Both surface and no_grant can come with grants: []. Only an
+        // account-level answer confirms that there are no resets available.
+        return match block["ineligible_reason"].as_str()?.trim() {
+            "no_grant" | "plan" | "account_ineligible" => Some((0, Vec::new(), Vec::new())),
+            _ => None,
+        };
     }
     let grants = block["grants"].as_array()?;
     let (mut count, mut expiries, mut inventory) = (0, Vec::new(), Vec::new());
@@ -306,11 +306,8 @@ pub(crate) fn banked_resets(block: &Value, now: i64) -> Option<(i64, Vec<i64>, V
             continue;
         }
         // Bounded in all: each reset left is one expiry listed.
-        let Some(left) = number(&grant["resets_left"])
-            .map(|left| (left.clamp(0.0, MAX_RESETS) as i64).min(MAX_RESETS as i64 - count))
-        else {
-            continue;
-        };
+        let left = number(&grant["resets_left"])?;
+        let left = (left.clamp(0.0, MAX_RESETS) as i64).min(MAX_RESETS as i64 - count);
         if left == 0 {
             continue;
         }

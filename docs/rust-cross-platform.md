@@ -1,6 +1,12 @@
 # Rust 跨平台版本
 
-2026-12-12（Claude 重置次数显示）：直连 Claude 账号能正常显示用量窗口、没有刷新错误，且重置次数为 `null`、没有重置券和到期记录时，卡片显示“重置：0 次”。缓存无法区分没有重置券和接口暂未提供次数，显示的零不会写回缓存。已有次数、第三方提供方和其他账号池沿用原规则。macOS 上 276 项前端测试在原始文件和 CRLF 临时副本上均通过，未在 Windows 或 Linux 上实测。
+2026-12-13（Codex 重置次数只读核对）：`python3 scripts/check_codex_resets.py`（Python 3.11+）使用当前文件登录，分别查询 `/wham/usage` 和 `/wham/rate-limit-reset-credits`，保留数字 0、`null` 和字段缺失的区别。支持官方地址和本机 Coport 的 HTTPS 路由。macOS 经 Coport 实测两个接口均返回 200，`available_count` 一致且为正，明细中标为 `available` 的条数与之相符。同时摘要的 `applicable_available_count` 和明细的 `total_earned_count` 都是 0，不能用这两个字段判断剩余券数。这次没有测到剩余券数为零的账号。
+
+2026-12-13（Claude 重置次数）：用户通过本机 Coport 实测，同一账号两次查询都返回 HTTP 200、`eligible: false` 和空券列表，普通请求的原因为 `surface`，补充请求的原因为 `no_grant`。桌面端和远端共用的 Rust 解析器将 `no_grant`、`plan`、`account_ineligible` 记为 0 并清除旧券。遇到 `surface`、`cli_version` 或缺失的重置数据时，沿用上次确认的次数并扣除已过期项，无历史则显示“--”。卡片不再根据其他用量窗口推断次数，旧缓存要等查询确认后才显示 0。
+
+在仓库根目录运行 `python3 scripts/check_claude_resets.py`，用 Claude Code 当前的 OAuth 登录只读查询两种客户端标识的结果。加 `--openquota` 可对照 OpenQuota 的查询参数。脚本优先使用 `CLAUDE_CODE_OAUTH_TOKEN`，否则按 Claude Code 的规则读取钥匙串或 `.credentials.json`。仅支持官方接口和本机 Coport 的 `http://127.0.0.1:8787/anthropic` 路由。脚本不续期、不切换账号、不读取 Copool 账号池。
+
+macOS 上模拟响应验证通过，核心测试 849 项通过、2 项忽略，桌面测试 9 项通过，前端 276 项在原始文件和 CRLF 副本上均通过，诊断脚本 10 项测试在 Python 3.9 和 3.15 上通过。独立 daemon 检查及重置次数回归测试通过，已重建并校验 x86_64 和 aarch64 两份 Linux 归档。未在 Windows 或 Linux 上运行应用。
 
 2026-12-12（Linux Secret Service 静默访问）：Antigravity 使用异步 D-Bus 调用，读取和后台写入最多等待 5 秒，超时后释放等待任务。只有显式操作允许解锁集合或条目、创建条目。后台只更新已解锁的现有条目，读取失败仍按原策略回退到文件。枚举失败不会改用默认集合。x86_64 和 aarch64 Linux musl 目标的核心库与测试代码均已交叉检查，macOS 上的模拟解锁与取消测试通过。未在真实 Linux 钥匙环上交互验证。
 

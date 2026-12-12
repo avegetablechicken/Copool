@@ -5430,7 +5430,11 @@ data: {"type":"response.completed","response":{"id":"resp_123","created_at":1,"m
             ),
             (
                 json!({"cedar_ember": {"eligible": false, "ineligible_reason": "plan"}}),
-                None,
+                Some(0),
+            ),
+            (
+                json!({"cedar_ember": {"eligible": false, "ineligible_reason": "no_grant", "grants": []}}),
+                Some(0),
             ),
             (json!({"cedar_ember": {"eligible": false}}), None),
             // Null says no more than an absent block.

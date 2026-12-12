@@ -64,17 +64,6 @@ fn supplemental_rate_limit_pause(count: u32, retry_after: Option<u64>) -> i64 {
     doubled.max(requested)
 }
 
-fn needs_supplemental_cedar_ember(body: &Value) -> bool {
-    match body.get("cedar_ember") {
-        None | Some(Value::Null) => true,
-        Some(Value::Object(block)) => matches!(
-            block.get("ineligible_reason").and_then(Value::as_str),
-            Some("cli_version" | "surface")
-        ),
-        Some(_) => false,
-    }
-}
-
 fn merge_supplemental_cedar_ember(legacy: &mut Value, supplemental: &Value) {
     if let (Some(target), Some(cedar_ember)) =
         (legacy.as_object_mut(), supplemental.get("cedar_ember"))
@@ -2307,7 +2296,9 @@ impl Application {
         // supplement with `claude-cli/*` for `cedar_ember` reset metadata using capped
         // exponential backoff on HTTP 429.
         let mut legacy = network.usage(api, token, USER_AGENT, proxy).await?;
-        if !(200..=299).contains(&legacy.0) || !needs_supplemental_cedar_ember(&legacy.1) {
+        if !(200..=299).contains(&legacy.0)
+            || !crate::claude_api::resets_unavailable_to_client(&legacy.1)
+        {
             return Ok(legacy);
         }
         let backoff = self.card_refresh(Pool::Claude, account_id).backoff;
