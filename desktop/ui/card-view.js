@@ -323,7 +323,9 @@
   /// the expiry dates as its tooltip, and the notice of resets other than
   /// full ones. A negative reset count is unavailable, as in
   /// AccountCardPresentation.
-  function balance(usage, credits, ctx) {
+  function balance(account, windows, ctx) {
+    const { usage } = account;
+    const { credits } = windows;
     const { tr } = ctx;
     const now = nowOf(ctx);
     const inventory = P.resetInventory(usage, now);
@@ -358,9 +360,15 @@
         title = title ? `${title}\n${confirmed}` : confirmed;
       }
     }
+    // Direct Claude snapshots can have normal usage windows and a null
+    // count. Display an empty balance as zero without caching a confirmation.
+    const emptyClaudeBalance = ctx.pool === "claude" && !P.isProviderCard(account) && !account.usageError
+      && usage?.remainingResetCount === null && !usage.resetExpiries?.length
+      && (windows.fiveHour.available || windows.oneWeek.available || windows.fableOneWeek.available);
+    const count = inventory.count ?? (emptyClaudeBalance ? 0 : null);
     footer.resets = {
-      text: inventory.count !== null
-        ? tr("accounts.card.remaining_resets_format", inventory.count)
+      text: count !== null
+        ? tr("accounts.card.remaining_resets_format", count)
         : tr("accounts.card.resets_unavailable_format", "--"),
       title,
     };
@@ -592,7 +600,7 @@
       headed: tags.length > 0 || !!models,
       rows: usageRows(windows, thirdParty, ctx),
       compact: compactUsage(account, windows, ctx),
-      footer: balance(account.usage, windows.credits, ctx),
+      footer: balance(account, windows, ctx),
       // A collapsed row: its dot, whether it shows as the one in use, and
       // its switch on hover.
       row: {

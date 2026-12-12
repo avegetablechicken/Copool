@@ -663,6 +663,28 @@ test("Credits and resets carry their expiry dates; resets other than full ones a
   assert.notEqual(footer({}, "claude").resets, null);
 });
 
+test("A direct Claude card with usage and an empty reset balance shows zero", () => {
+  const usage = { fiveHour: window(0), oneWeek: window(25), remainingResetCount: null, resetExpiries: [] };
+  const resets = (overrides = {}, pool = "claude") =>
+    V.cardView({ id: "a", usage, ...overrides }, context({ pool })).footer.resets;
+  const zero = { text: "accounts.card.remaining_resets_format 0", title: null };
+  assert.deepEqual(resets(), zero);
+  assert.equal(usage.remainingResetCount, null);
+  assert.deepEqual(resets({ usage: { ...usage, remainingResetCount: 0 } }), zero);
+  assert.equal(resets({ usage: { ...usage, remainingResetCount: 2 } }).text, "accounts.card.remaining_resets_format 2");
+  const unavailable = { text: "accounts.card.resets_unavailable_format --", title: null };
+  for (const overrides of [
+    { usage: null },
+    { usage: { remainingResetCount: null, resetExpiries: [] } },
+    { usage: { ...usage, remainingResetCount: -1 } },
+    { usage: { ...usage, resetExpiries: [NOW + 60] } },
+    { usageError: "error.usage.failed" },
+    { providerKind: "sub2api" },
+    { providerKind: "cliproxyapi" },
+  ]) assert.deepEqual(resets(overrides), unavailable);
+  assert.deepEqual(resets({}, "codex"), unavailable);
+});
+
 test("Antigravity cards say hi, its Sub2api cards too; Grok never does", () => {
   assert.equal(V.supportsSayHi({ id: "a" }, "antigravity"), true);
   assert.equal(V.supportsSayHi({ id: "antigravity-sub2api-p-1", sourceTag: "SUB2API", providerKind: "sub2api" }, "antigravity"), true);
