@@ -1915,6 +1915,49 @@ async fn renewal_leaves_an_independent_file_or_item_alone() {
 }
 
 #[tokio::test]
+async fn a_renewal_leaves_a_login_agy_switched_to_while_it_was_read_alone() {
+    for storage in [Storage::Keychain, Storage::ItemFirst, Storage::Later] {
+        let h = harness(false).await;
+        h.app
+            .set_antigravity_settings(h._dir.path().join("agy/settings.json"));
+        h.app.set_antigravity_storage(storage);
+        h.live.sign_in(&login_of("alice", "access-alice", later()));
+        h.app.import_current(Pool::Antigravity).await.unwrap();
+        let id = h.app.antigravity_load().unwrap().accounts[0].id.clone();
+        // Once renewed, Copool reads agy's login, slowly but in time, to
+        // write the renewal back. Meanwhile agy switches to Bob.
+        h.live.read_delay_ms.store(
+            storage::ITEM_LIMIT.as_millis() as u64 / 2,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let switch = async {
+            while h.fake.renewals() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            h.live.sign_in(&login_of("bob", "access-bob", later()));
+            h.live
+                .read_delay_ms
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+        };
+        let (renewed, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(h.app.renew_now(Pool::Antigravity, &id), switch)
+        })
+        .await
+        .unwrap();
+        renewed.unwrap();
+        assert_eq!(
+            stored_document(&h.app, &id)["token"]["access_token"],
+            "fresh-refresh-alice"
+        );
+        assert_eq!(
+            h.live.document().value["token"]["access_token"],
+            "access-bob"
+        );
+        assert_eq!(h.live.writes(), 0);
+    }
+}
+
+#[tokio::test]
 async fn rotation_updates_matching_copies_in_their_own_form() {
     let h = harness(false).await;
     h.app

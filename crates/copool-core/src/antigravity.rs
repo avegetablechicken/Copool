@@ -196,7 +196,9 @@ impl LoginPool for AntigravityLogins<'_> {
         self.0.antigravity_write_live(login, access).await
     }
     /// agy may use a different login over SSH. Renew each matching copy
-    /// in its own form, even when the other store is unavailable.
+    /// in its own form, even when the other store is unavailable. Each copy
+    /// is read again just before it is written and left alone once it no
+    /// longer holds what was renewed, as when agy switched meanwhile.
     async fn write_renewal(
         &self,
         update: impl Fn(&mut Document) -> bool + Send + Sync,
@@ -208,14 +210,25 @@ impl LoginPool for AntigravityLogins<'_> {
             .await;
         let file = self.0.antigravity_token_file_login().and_then(|file| {
             if let Some(mut file) = file {
-                if update(&mut file) {
+                let read = file.clone();
+                if update(&mut file)
+                    && self.0.antigravity_token_file_login()?.as_ref() == Some(&read)
+                {
                     self.0.antigravity_save_token_file(&file)?;
                 }
             }
             Ok(())
         });
         if let Some(mut item) = item? {
-            if update(&mut item) {
+            let read = item.clone();
+            if update(&mut item)
+                && self
+                    .0
+                    .antigravity_read_item(storage, KeychainAccess::Background)
+                    .await?
+                    .as_ref()
+                    == Some(&read)
+            {
                 self.0
                     .antigravity_live()
                     .write(
