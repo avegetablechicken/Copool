@@ -731,6 +731,17 @@ async fn codex_credit_grants_fetch_per_amount_expiries_and_drop_spent_or_expired
         }]
     );
 
+    // An account ID that is not text asks for no balance, and fails no usage.
+    for account_id in [json!(42), json!({"id": "ws"}), json!(null)] {
+        let usage = parse_payload(
+            json!({"account_id": account_id, "plan_type": "plus",
+                "rate_limit": {"primary_window": {"used_percent": 77, "limit_window_seconds": 18000}}}),
+            100,
+        )
+        .unwrap();
+        assert_eq!(usage.five_hour.unwrap().used_percent, 77.0);
+    }
+
     // Zero, unlimited, or absent credits skip remaining_balance; non-2xx or bad JSON is non-fatal.
     for payload in [
         json!({"plan_type": "plus"}),

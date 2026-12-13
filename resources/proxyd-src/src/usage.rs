@@ -14,11 +14,22 @@ const BACKEND_API_PREFIX: &str = "/backend-api";
 
 #[derive(Debug, Deserialize)]
 struct UsageApiResponse {
+    /// Read only to ask for the remaining balance: an ID that is not text is
+    /// none, never a failed usage reading.
+    #[serde(default, deserialize_with = "optional_text")]
     account_id: Option<String>,
     rate_limit_reset_credits: Option<serde_json::Value>,
     plan_type: Option<String>,
     rate_limit: Option<RateLimitDetails>,
     credits: Option<CreditDetails>,
+}
+
+/// A string, or none for any other value.
+fn optional_text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().map(str::to_owned))
 }
 
 #[derive(Debug, Deserialize)]
