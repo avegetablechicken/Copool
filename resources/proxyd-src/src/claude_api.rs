@@ -189,27 +189,56 @@ fn fable_one_week(body: &Value) -> Option<UsageWindow> {
         })
 }
 
+/// The most decimal places an amount is read with: more than any currency
+/// uses, and still exact for the amounts an account spends.
+const MAX_PLACES: f64 = 8.0;
+
 /// A capped allowance shows even zero spend. Without a positive cap only
-/// positive spending is reported, as in OpenQuota.
+/// positive spending is reported, as in OpenQuota. Amounts are in the minor
+/// units of the response's currency and shown in that currency. Only a
+/// missing `decimal_places` or `currency` takes the default (two, USD); one
+/// given but unusable leaves the amounts unknown rather than scaled wrong.
 fn credits(extra: &Value) -> Option<CreditSnapshot> {
     if extra["is_enabled"].as_bool() != Some(true) {
         return None;
     }
-    let used_dollars = number(&extra["used_credits"])? / 100.0;
+    let places = match extra.get("decimal_places") {
+        None | Some(Value::Null) => 2.0,
+        Some(value) => number(value)
+            .filter(|places| places.fract() == 0.0 && (0.0..=MAX_PLACES).contains(places))?,
+    };
+    let currency = match extra.get("currency") {
+        None | Some(Value::Null) => "USD".to_owned(),
+        Some(value) => text(value)?,
+    };
+    let scale = 10f64.powf(places);
+    let used = number(&extra["used_credits"])? / scale;
     let remaining = number(&extra["monthly_limit"])
         .filter(|limit| *limit > 0.0)
-        .map(|limit| (limit / 100.0 - used_dollars).max(0.0));
-    if used_dollars < 0.0 || (remaining.is_none() && used_dollars == 0.0) {
+        .map(|limit| (limit / scale - used).max(0.0));
+    if used < 0.0 || (remaining.is_none() && used == 0.0) {
         return None;
     }
+    let shown = |amount: f64| money(amount, &currency, places as usize);
     Some(CreditSnapshot {
         expiries: Vec::new(),
         grants: Vec::new(),
         has_credits: remaining.is_some_and(|amount| amount > 0.0),
         unlimited: false,
-        balance: remaining.map(|amount| format!("${amount:.2}")),
-        used_dollars: Some(used_dollars),
+        balance: remaining.map(shown),
+        used_dollars: Some(used),
+        used: Some(shown(used)),
     })
+}
+
+/// An amount in its currency, with the currency's decimal places.
+fn money(amount: f64, currency: &str, places: usize) -> String {
+    match currency.to_ascii_uppercase().as_str() {
+        "USD" => format!("${amount:.places$}"),
+        "EUR" => format!("€{amount:.places$}"),
+        "GBP" => format!("£{amount:.places$}"),
+        code => format!("{code} {amount:.places$}"),
+    }
 }
 
 /// The five-hour and seven-day windows of the OAuth usage response.

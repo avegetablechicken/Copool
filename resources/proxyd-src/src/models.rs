@@ -289,9 +289,14 @@ pub struct CreditSnapshot {
     pub has_credits: bool,
     pub unlimited: bool,
     pub balance: Option<String>,
-    /// Claude's spending. Absent on balance-only readings.
+    /// Claude's spending, in the major unit of its currency (dollars for
+    /// USD). Absent on balance-only readings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_dollars: Option<f64>,
+    /// That spending as shown, in its currency (`€12.34`). Absent on
+    /// balance-only readings and on readings saved before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<String>,
 }
 
 impl CreditSnapshot {

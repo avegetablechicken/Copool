@@ -106,6 +106,7 @@ fn sub2api_credits(value: &Value) -> Option<CreditSnapshot> {
             unlimited: false,
             balance: Some(balance.to_string()),
             used_dollars: None,
+            used: None,
         }
     })
 }

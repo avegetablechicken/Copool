@@ -482,6 +482,40 @@ fn extra_usage_matches_openquota_for_direct_and_sub2api_accounts() {
         ),
         (json!({"is_enabled":true,"monthly_limit":4000}), None),
         (json!({"is_enabled":true,"used_credits":"NaN"}), None),
+        // A precision or currency given but unusable is unknown, never
+        // shown at a guessed scale; only a missing one takes the default.
+        (
+            json!({"is_enabled":true,"monthly_limit":4000,"used_credits":1285,"decimal_places":null,"currency":null}),
+            Some((12.85, Some("$27.15"))),
+        ),
+        (
+            json!({"is_enabled":true,"monthly_limit":4000,"used_credits":1285,"decimal_places":9}),
+            None,
+        ),
+        (
+            json!({"is_enabled":true,"monthly_limit":4000,"used_credits":1285,"decimal_places":-1}),
+            None,
+        ),
+        (
+            json!({"is_enabled":true,"monthly_limit":4000,"used_credits":1285,"decimal_places":1.5}),
+            None,
+        ),
+        (
+            json!({"is_enabled":true,"monthly_limit":4000,"used_credits":1285,"decimal_places":"two"}),
+            None,
+        ),
+        (
+            json!({"is_enabled":true,"monthly_limit":4000,"used_credits":1285,"currency":""}),
+            None,
+        ),
+        (
+            json!({"is_enabled":true,"monthly_limit":4000,"used_credits":1285,"currency":42}),
+            None,
+        ),
+        (
+            json!({"is_enabled":true,"monthly_limit":400000000,"used_credits":128500000,"decimal_places":8,"currency":"BTC"}),
+            Some((1.285, Some("BTC 2.71500000"))),
+        ),
         (json!({"used_credits":100}), None),
         (Value::Null, None),
     ] {
@@ -496,6 +530,47 @@ fn extra_usage_matches_openquota_for_direct_and_sub2api_accounts() {
                 (credits.used_dollars.unwrap(), credits.balance.as_deref())
             });
             assert_eq!(amounts, expected, "{body}");
+        }
+    }
+    // Shown in the response's currency, with its decimal places.
+    for (extra, used, shown, balance) in [
+        (
+            json!({"is_enabled":true,"monthly_limit":4000,"used_credits":1285}),
+            12.85,
+            "$12.85",
+            "$27.15",
+        ),
+        (
+            json!({"is_enabled":true,"monthly_limit":5000,"used_credits":1234,
+                "currency":"EUR","decimal_places":2}),
+            12.34,
+            "€12.34",
+            "€37.66",
+        ),
+        (
+            json!({"is_enabled":true,"monthly_limit":5000,"used_credits":1234,
+                "currency":"JPY","decimal_places":0}),
+            1234.0,
+            "JPY 1234",
+            "JPY 3766",
+        ),
+        (
+            json!({"is_enabled":true,"monthly_limit":50000,"used_credits":12345,
+                "currency":"gbp","decimal_places":3}),
+            12.345,
+            "£12.345",
+            "£37.655",
+        ),
+    ] {
+        let body = json!({"extra_usage":extra});
+        for snapshot in [
+            usage_snapshot(&body, None, 100).unwrap(),
+            sub2api_usage(&body, 100).unwrap(),
+        ] {
+            let credits = snapshot.credits.unwrap();
+            assert_eq!(credits.used_dollars, Some(used), "{body}");
+            assert_eq!(credits.used.as_deref(), Some(shown), "{body}");
+            assert_eq!(credits.balance.as_deref(), Some(balance), "{body}");
         }
     }
     let old: UsageSnapshot = serde_json::from_value(json!({
@@ -615,7 +690,7 @@ async fn usage_stores_spending_and_remaining_balance_until_disabled() {
         usage["credits"],
         json!({
             "hasCredits":true, "unlimited":false, "balance":"$27.15",
-            "usedDollars":12.85
+            "usedDollars":12.85, "used":"$12.85"
         })
     );
     assert_eq!(usage["remainingResetCount"], 0);

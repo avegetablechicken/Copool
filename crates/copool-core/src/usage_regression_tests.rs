@@ -802,6 +802,7 @@ async fn codex_credit_grants_fetch_per_amount_expiries_and_drop_spent_or_expired
         unlimited: false,
         balance: Some("$20.00".into()),
         used_dollars: None,
+        used: None,
     };
     generic.set_grants(vec![
         CreditGrant {

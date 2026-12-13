@@ -370,10 +370,12 @@
   /// Claude credits follow the usage display mode. The other reading goes in the tooltip.
   /// Without a cap only spending is known, even in remaining mode.
   function claudeCredits(credits, { mode, tr }, expiryLines = []) {
-    const { usedDollars: used, balance } = credits ?? {};
+    const { usedDollars: used, used: usedText, balance } = credits ?? {};
     const label = (value, title = null) => ({ text: tr("accounts.card.credits_format", value), title });
     if (!Number.isFinite(used)) return label("--");
-    const spent = tr("accounts.window.used_format", `$${used.toFixed(2)}`);
+    // Shown in the response's currency; a reading saved before it was kept
+    // shows dollars until refreshed.
+    const spent = tr("accounts.window.used_format", usedText ?? `$${used.toFixed(2)}`);
     const withExpiries = (first) => {
       const lines = [first, ...expiryLines].filter(Boolean);
       return lines.length ? lines.join("\n") : null;

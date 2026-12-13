@@ -574,6 +574,7 @@ fn map_usage_payload(payload: UsageApiResponse) -> UsageSnapshot {
             unlimited: credit.unlimited,
             balance: credit.balance.as_ref().and_then(credit_balance_text),
             used_dollars: None,
+            used: None,
         }),
         third_party_five_hour: None,
         third_party_one_week: None,

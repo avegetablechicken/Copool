@@ -193,6 +193,7 @@ fn prepaid_credits(config: &Value) -> Option<CreditSnapshot> {
         unlimited: false,
         balance: Some(format!("${dollars:.2}")),
         used_dollars: None,
+        used: None,
     })
 }
 /// The usage limit of `/billing?format=credits`: the share of the current

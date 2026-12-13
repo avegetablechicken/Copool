@@ -218,6 +218,7 @@ pub(crate) fn credits(value: &Value) -> Option<CreditSnapshot> {
         unlimited: false,
         balance: Some(balance.max(0).to_string()),
         used_dollars: None,
+        used: None,
     })
 }
 

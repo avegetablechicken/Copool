@@ -729,6 +729,15 @@ test("Claude keeps the Credits label for monthly usage, uncapped spend and missi
     assert.deepEqual(show({ balance: "$10.00", expiries: [NOW + 60] }, mode), label("--"));
     assert.deepEqual(show(undefined, mode), label("--"));
   }
+  // Spending shows in the currency the response gave.
+  assert.deepEqual(
+    show({ usedDollars: 12.34, used: "€12.34", balance: "€37.66" }),
+    label("accounts.window.used_format €12.34", "accounts.window.remaining_format €37.66"),
+  );
+  assert.equal(
+    show({ usedDollars: 1234, used: "JPY 1234", balance: "JPY 3766" }, "remaining").title,
+    "accounts.window.used_format JPY 1234",
+  );
 });
 
 test("Per-grant credit expiries show each amount with its expiry across all pools", () => {
