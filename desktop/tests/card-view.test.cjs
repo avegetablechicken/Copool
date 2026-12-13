@@ -772,6 +772,14 @@ test("Per-grant credit expiries show each amount with its expiry across all pool
     }
   assert.equal(P.formatReset(1900000000000000, "en"), "--");
 
+  // A positive balance too small to round to one is shown, with its expiry.
+  for (const [balance, text] of [["0.25", "0.25"], ["0.49", "0.49"], ["0.00035", "<0.01"]])
+    assert.deepEqual(show({ balance, grants: [{ amount: balance, expiresAt: soon }] }, "codex"), {
+      text: `accounts.card.credits_format ${text}`,
+      title: `${balance === "0.00035" ? "<0.01" : balance} · ${expires(soon)}`,
+    });
+  assert.equal(show({ balance: "0", grants: [] }, "codex").title, null);
+
   // Generic across Antigravity, Grok, and Claude: same grant structure works for any pool.
   assert.equal(
     show({

@@ -85,9 +85,7 @@
         ? "unlimited"
         : credits?.balance == null
           ? "--"
-          : Number.isFinite(Number(credits.balance))
-            ? String(Math.round(Number(credits.balance)))
-            : credits.balance,
+          : wholeCredits(credits.balance),
       fiveHour: window(usage?.fiveHour, true),
       oneWeek: window(usage?.oneWeek, codexStartsOnUse),
       // Codex Free's 30-day monthly window, shown only when reported.
@@ -353,6 +351,15 @@
         ? item(P.displayPercent(account.usage?.oneMonth, mode), "1m")
         : item(P.displayPercent(account.usage?.oneWeek, mode), "1w"),
     ];
+  }
+  /// A numeric balance in whole credits; a positive one too small to round
+  /// to one shows as such, never as none, and keeps its expiries shown.
+  function wholeCredits(raw) {
+    const amount = Number(raw);
+    if (!Number.isFinite(amount)) return raw;
+    const whole = Math.round(amount);
+    if (whole !== 0 || amount <= 0) return String(whole);
+    return amount < 0.01 ? "<0.01" : String(Number(amount.toFixed(2)));
   }
   /// Per-grant credit expiry lines when available, else date-only lines.
   function creditExpiryLines(dates, expiry) {
