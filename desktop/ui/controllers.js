@@ -868,8 +868,7 @@
         const account = card();
         return (
           !account ||
-          (!!account.usage &&
-            !V.fiveHourIdle(account, this.pool, target, this.clock.now() / 1000))
+          V.helloState(account, this.pool, target, this.clock.now() / 1000) === "started"
         );
       };
       this.hi.set(id, "sent");

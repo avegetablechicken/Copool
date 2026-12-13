@@ -879,12 +879,29 @@ test("A card's model switch chooses the pool its hi greets", () => {
 
 test("Codex greetings apply to non-Sub2api cards of any plan with an idle window", () => {
   const can = (account, pool = "codex") => V.canSayHi(account, context({ pool }));
-  const card = { id: "a", planType: "plus", usage: {} };
+  const card = { id: "a", planType: "plus", usage: { fiveHour: { usedPercent: 0, resetAt: null } } };
   assert.equal(can(card), true);
   assert.equal(can({ ...card, usage: null }), false);
   assert.equal(can({ ...card, sourceTag: "SUB2API", providerKind: "sub2api" }), false);
   for (const planType of ["pro", "free", "team", ""]) assert.equal(can({ ...card, planType }), true);
-  assert.equal(can({ ...card, usage: { planType: "pro" } }), true);
+  // No window a hi starts (credits only), or a weekly one used without a reset: nothing to greet.
+  assert.equal(can({ ...card, usage: {} }), false);
+  assert.equal(can({ ...card, usage: { planType: "pro" } }), false);
+  assert.equal(can({ ...card, planType: "pro", usage: { oneWeek: { usedPercent: 25, resetAt: null } } }), false);
+  const state = (usage) => V.helloState({ usage }, "codex", null, NOW);
+  assert.equal(state(null), "unknown");
+  assert.equal(state({}), "unknown");
+  assert.equal(state({ oneWeek: { usedPercent: 25, resetAt: null } }), "unknown");
+  // A five-hour window is read by the same rule as the longer ones.
+  assert.equal(state({ fiveHour: { usedPercent: 25, resetAt: null } }), "unknown");
+  assert.equal(state({ fiveHour: { usedPercent: 25, resetAt: null }, oneWeek: { usedPercent: 25, resetAt: null } }), "unknown");
+  assert.equal(state({ fiveHour: { usedPercent: 0, resetAt: null } }), "idle");
+  assert.equal(state({ fiveHour: { usedPercent: 25, resetAt: NOW - 1 } }), "idle");
+  assert.equal(state({ fiveHour: { usedPercent: 25, resetAt: NOW + 100 } }), "started");
+  assert.equal(state({ oneWeek: { usedPercent: 0, resetAt: null } }), "idle");
+  assert.equal(state({ oneWeek: { usedPercent: 1, resetAt: NOW + 100 } }), "started");
+  // Weekly started, monthly unstarted, no five-hour window: the monthly window is idle.
+  assert.equal(state({ oneWeek: { usedPercent: 30, resetAt: NOW + 100 }, oneMonth: { usedPercent: 0, resetAt: null } }), "idle");
   assert.equal(can({ ...card, usage: { fiveHour: { resetAt: NOW + 100 } } }), false);
   // Weekly-only (Pro) and monthly-only (Free) Codex cards check their sole window.
   assert.equal(can({ ...card, planType: "pro", usage: { oneWeek: { usedPercent: 0, resetAt: null } } }), true);

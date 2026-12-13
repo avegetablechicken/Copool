@@ -279,6 +279,16 @@ test("both pools refresh immediately after a reply, then only until the window s
   }
 });
 
+test("a Codex hi whose card then reports no window it starts is not taken as started", async () => {
+  // The window idle when sent; the refreshes then report credits alone.
+  const card = { id: "a", usage: { oneWeek: { usedPercent: 0, resetAt: null } } };
+  const { model, counts } = greeter("codex", card, ({ refreshes }) => {
+    if (refreshes) card.usage = {};
+  });
+  assert.equal(await model.sayHi("a"), "not_started");
+  assert.equal(counts.refreshes, 5);
+});
+
 test("an Antigravity hi waits for both windows while another pool is shown", async () => {
   // Gemini's window starts at once; the third-party one at the third refresh.
   const card = { id: "a", usage: { fiveHour: { resetAt: null }, thirdPartyFiveHour: { resetAt: null } } };

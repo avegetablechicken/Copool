@@ -167,17 +167,20 @@ impl GreetingSchedule {
     ) -> (Option<i64>, bool) {
         // The earliest of the card's start-on-use windows whose quota is not
         // full and that is idle now. An Antigravity or Codex window without a
-        // reset is idle now, each time it is: it reports none until a hi
-        // starts it, never the reset it last had. An Antigravity pool
-        // reporting no five-hour window has none a hi could start
-        // (`hello_targets` leaves it out), so it is never idle.
+        // reset reports none until a hi starts it, never the reset it last
+        // had: it is idle as of the usage read that showed it so. A hi
+        // already said since that read waits for a newer one, so the same
+        // reading is not greeted over and over while refreshes fail. An
+        // Antigravity pool reporting no five-hour window has none a hi could
+        // start (`hello_targets` leaves it out), nor has a Codex card
+        // reporting no window it starts, so neither is ever idle.
         let antigravity = pool == Pool::Antigravity;
-        let idle = if matches!(pool, Pool::Antigravity | Pool::Codex) {
-            now
-        } else {
-            0
-        };
         let Some(reset) = account.usage.as_ref().and_then(|u| {
+            let idle = if matches!(pool, Pool::Antigravity | Pool::Codex) {
+                u.fetched_at
+            } else {
+                0
+            };
             greeting_pools(pool, u, now)
                 .into_iter()
                 .filter(|(window, exhausted)| !exhausted && (window.is_some() || !antigravity))
@@ -241,11 +244,10 @@ pub(crate) fn window_exhausted(window: &crate::models::UsageWindow, now: i64) ->
 }
 /// Each window a greeting can start on this card, paired with whether the
 /// pool's quota is already full and has not reset yet.
-/// For Codex, any window (five-hour, weekly, or monthly) starts on first use:
-/// weekly-only accounts (e.g. Pro) greet their weekly window, monthly-only
-/// accounts (e.g. Free) greet their monthly window, and accounts with both a
-/// five-hour and a longer window also greet when the longer window is known
-/// to be unstarted (`0%` with no reset) or past its reset.
+/// For Codex, any window (five-hour, weekly, or monthly) starts on first use,
+/// and counts when known to be unstarted (`0%` with no reset) or showing a
+/// reset. One used without a reset tells nothing, and a card reporting no
+/// such window has none.
 fn greeting_pools<'a>(
     pool: Pool,
     usage: &'a crate::models::UsageSnapshot,
@@ -256,22 +258,7 @@ fn greeting_pools<'a>(
             .into_iter()
             .flatten()
             .any(|w| window_exhausted(w, now));
-        let mut windows = Vec::new();
-        if let Some(five) = usage.five_hour.as_ref() {
-            windows.push((Some(five), exhausted));
-            for longer in [usage.one_week.as_ref(), usage.one_month.as_ref()]
-                .into_iter()
-                .flatten()
-            {
-                if longer.reset_at.is_some() || longer.used_percent == 0.0 {
-                    windows.push((Some(longer), exhausted));
-                }
-            }
-        } else {
-            let primary = usage.one_week.as_ref().or(usage.one_month.as_ref());
-            windows.push((primary, exhausted));
-        }
-        return windows;
+        return codex_windows(usage).map(|w| (Some(w), exhausted)).collect();
     }
     let primary_exhausted = usage
         .one_week
@@ -291,6 +278,15 @@ fn greeting_pools<'a>(
     }
     pools
 }
+/// The Codex windows a hi starts (see `greeting_pools`).
+fn codex_windows(
+    usage: &crate::models::UsageSnapshot,
+) -> impl Iterator<Item = &crate::models::UsageWindow> {
+    [&usage.five_hour, &usage.one_week, &usage.one_month]
+        .into_iter()
+        .flatten()
+        .filter(|w| w.reset_at.is_some() || w.used_percent == 0.0)
+}
 /// Whether every start-on-use window of the card shows a reset to come: the hi
 /// started them.
 fn windows_started(pool: Pool, account: &AccountSummary, now: i64) -> bool {
@@ -301,17 +297,10 @@ fn windows_started(pool: Pool, account: &AccountSummary, now: i64) -> bool {
         })
     };
     account.usage.as_ref().is_some_and(|u| match pool {
+        // A card reporting no window a hi starts shows none started.
         Pool::Codex => {
-            if let Some(five) = u.five_hour.as_ref() {
-                active(Some(five))
-                    && [u.one_week.as_ref(), u.one_month.as_ref()]
-                        .into_iter()
-                        .flatten()
-                        .filter(|w| w.reset_at.is_some() || w.used_percent == 0.0)
-                        .all(|w| active(Some(w)))
-            } else {
-                active(u.one_week.as_ref().or(u.one_month.as_ref()))
-            }
+            let mut windows = codex_windows(u).peekable();
+            windows.peek().is_some() && windows.all(|w| active(Some(w)))
         }
         _ => std::iter::once(u.five_hour.as_ref())
             .chain(u.third_party_five_hour.as_ref().map(Some))
@@ -515,7 +504,7 @@ mod tests {
         let mut account = stored.to_summary(None);
         let usage = |gemini: serde_json::Value, claude: serde_json::Value| {
             serde_json::from_value(serde_json::json!({
-                "fiveHour": gemini, "thirdPartyFiveHour": claude, "fetchedAt": 0
+                "fiveHour": gemini, "thirdPartyFiveHour": claude, "fetchedAt": 100
             }))
             .unwrap()
         };
@@ -537,16 +526,25 @@ mod tests {
             s.due(Pool::Antigravity, &account, 100, "d", "t"),
             (Some(100), false)
         );
-        // Idle again after an earlier greeting: due again, once retries allow.
+        // Greeted on that reading: the same reading is not greeted again,
+        // however long refreshes fail.
         s.last_auto = Some(100);
         s.retry_after = 400;
+        for now in [300, 400, 700, 1000] {
+            assert_eq!(
+                s.due(Pool::Antigravity, &account, now, "d", "t"),
+                (None, false)
+            );
+        }
+        // Idle again on a later reading: due again, once retries allow.
+        account.usage.as_mut().unwrap().fetched_at = 350;
         assert_eq!(
-            s.due(Pool::Antigravity, &account, 300, "d", "t"),
+            s.due(Pool::Antigravity, &account, 360, "d", "t"),
             (None, false)
         );
         assert_eq!(
             s.due(Pool::Antigravity, &account, 400, "d", "t"),
-            (Some(400), false)
+            (Some(350), false)
         );
         // A pool reporting no five-hour window has none a hi could start: it
         // is never idle, nor due over and over.
@@ -556,6 +554,7 @@ mod tests {
             (None, false)
         );
         account.usage = Some(usage(serde_json::Value::Null, idle.clone()));
+        account.usage.as_mut().unwrap().fetched_at = 400;
         assert_eq!(
             s.due(Pool::Antigravity, &account, 400, "d", "t"),
             (Some(400), false)
@@ -681,12 +680,89 @@ mod tests {
             (Some(604900), true)
         );
 
+        // A card reporting no window a hi starts (credits only), or a weekly
+        // window used without a reset, has nothing to greet, ever.
+        s.last_auto = None;
+        s.retry_after = 0;
+        for usage in [
+            serde_json::json!({"planType": "team", "fetchedAt": 605000}),
+            serde_json::json!({"planType": "pro", "fetchedAt": 605000,
+                "oneWeek": {"usedPercent": 25, "windowSeconds": 604800}}),
+            serde_json::json!({"planType": "plus", "fetchedAt": 605000,
+                "fiveHour": {"usedPercent": 25, "windowSeconds": 18000}}),
+        ] {
+            account.usage = Some(serde_json::from_value(usage).unwrap());
+            for now in [605000, 605300, 605600] {
+                assert_eq!(
+                    s.due(Pool::Codex, &account, now, "2026-12-20", "07:00"),
+                    (None, false)
+                );
+            }
+            assert!(!windows_started(Pool::Codex, &account, 605000));
+        }
+        // A five-hour window used without a reset is not greeted on each
+        // refresh that only renews the reading, after a greeting succeeded.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "planType": "plus",
+                "fiveHour": {"usedPercent": 25, "windowSeconds": 18000},
+                "fetchedAt": 100
+            }))
+            .unwrap(),
+        );
+        s.last_auto = Some(100);
+        for now in [100, 400, 700] {
+            account.usage.as_mut().unwrap().fetched_at = now;
+            s.retry_after = now;
+            assert_eq!(
+                s.due(Pool::Codex, &account, now, "2026-12-20", "07:00"),
+                (None, false)
+            );
+        }
+        s.last_auto = None;
+        s.retry_after = 0;
+        // Greeted on an idle reading: not again on that same reading.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "planType": "pro",
+                "oneWeek": {"usedPercent": 0, "windowSeconds": 604800},
+                "fetchedAt": 605000
+            }))
+            .unwrap(),
+        );
+        s.last_auto = Some(605000);
+        s.retry_after = 605300;
+        for now in [605300, 605600, 605900] {
+            assert_eq!(
+                s.due(Pool::Codex, &account, now, "2026-12-20", "07:00"),
+                (None, false)
+            );
+        }
+        // Weekly started, monthly unstarted with no five-hour window: the
+        // monthly window is still greeted.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "planType": "pro",
+                "oneWeek": {"usedPercent": 30, "windowSeconds": 604800, "resetAt": 900000},
+                "oneMonth": {"usedPercent": 0, "windowSeconds": 2592000},
+                "fetchedAt": 605900
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            s.due(Pool::Codex, &account, 605900, "2026-12-20", "07:00"),
+            (Some(605900), false)
+        );
+        assert!(!windows_started(Pool::Codex, &account, 605900));
+        s.last_auto = Some(100);
+        s.retry_after = 400;
+
         // Monthly-only Codex Free account.
         account.usage = Some(
             serde_json::from_value(serde_json::json!({
                 "planType": "free",
                 "oneMonth": {"usedPercent": 0, "windowSeconds": 2592000},
-                "fetchedAt": 100
+                "fetchedAt": 700
             }))
             .unwrap(),
         );
@@ -911,7 +987,7 @@ mod tests {
                 "oneWeek": full_week,
                 "thirdPartyFiveHour": idle,
                 "thirdPartyOneWeek": ok_week,
-                "fetchedAt": 0
+                "fetchedAt": 200
             }))
             .unwrap(),
         );

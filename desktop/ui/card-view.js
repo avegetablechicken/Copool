@@ -188,32 +188,38 @@
     // does, as the pool's own accounts' does.
     return account.providerKind !== "sub2api";
   }
-  /// Known usage with no future reset indicates an idle window; Antigravity's
-  /// third-party (Claude) pool has its own, idle as well when reported so.
-  /// For Codex, any start-on-use window (five-hour, weekly or monthly) can be
-  /// idle: weekly-only (Pro) and monthly-only (Free) accounts check their sole
-  /// window, and accounts with both check five-hour as well as a longer window
-  /// that is unstarted (0% with no reset) or past its reset.
+  /// What a hi could start on the card: "idle" when a window it starts shows
+  /// no future reset, "started" when each shows one, "unknown" when usage is
+  /// not known or reports no window a hi could start. Antigravity's
+  /// third-party (Claude) pool has its own window, idle as well when reported
+  /// so. For Codex, any start-on-use window (five-hour, weekly or monthly)
+  /// counts when unstarted (0% with no reset) or showing a reset, as one used
+  /// without a reset tells nothing; a card with none reported has nothing to
+  /// start.
   /// A hi to one pool alone (`target`, as helloTarget) looks at its window.
-  function fiveHourIdle(account, pool, target = null, now = Date.now() / 1000) {
-    if (!account.usage) return false;
+  function helloState(account, pool, target = null, now = Date.now() / 1000) {
+    if (!account.usage) return "unknown";
     const idle = (window) => !(window?.resetAt > now + (window?.clockOffsetSeconds ?? 0));
+    const state = (windows) =>
+      !windows.length ? "unknown" : windows.some(idle) ? "idle" : "started";
     if (pool === "codex") {
       const { fiveHour, oneWeek, oneMonth } = account.usage;
-      if (fiveHour) {
-        if (idle(fiveHour)) return true;
-        for (const longer of [oneWeek, oneMonth]) {
-          if (longer && (longer.resetAt != null || P.displayPercent(longer) === 0) && idle(longer))
-            return true;
-        }
-        return false;
-      }
-      return idle(oneWeek ?? oneMonth);
+      return state(
+        [fiveHour, oneWeek, oneMonth].filter(
+          (w) => w && (w.resetAt != null || P.displayPercent(w) === 0),
+        ),
+      );
     }
     const third = account.usage.thirdPartyFiveHour;
-    if (target === true) return !!third && idle(third);
-    if (target === false) return idle(account.usage.fiveHour);
-    return idle(account.usage.fiveHour) || (pool === "antigravity" && !!third && idle(third));
+    if (target === true) return third ? state([third]) : "unknown";
+    if (target === false) return idle(account.usage.fiveHour) ? "idle" : "started";
+    if (idle(account.usage.fiveHour) || (pool === "antigravity" && !!third && idle(third)))
+      return "idle";
+    return "started";
+  }
+  /// Whether the card's hi could start a window now.
+  function fiveHourIdle(account, pool, target = null, now = Date.now() / 1000) {
+    return helloState(account, pool, target, now) === "idle";
   }
   /// The one pool a hi greets on a card with a model switch: the third
   /// party's when chosen (true), else its own (false); null on a card without
@@ -700,6 +706,7 @@
     proxyLabel,
     details,
     supportsSayHi,
+    helloState,
     fiveHourIdle,
     helloTarget,
     canSayHi,

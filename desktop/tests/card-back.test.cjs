@@ -695,7 +695,7 @@ function cardFields() {
   });
   return { scope, back: CardBack.create(scope), inputs };
 }
-const greeter = { id: "a", usage: { planType: "plus" } };
+const greeter = { id: "a", usage: { planType: "plus", fiveHour: { usedPercent: 0, resetAt: null } } };
 function greetingTimesLabel(lastError) {
   const { back } = cardFields();
   const state = { adding: null, schedule: { auto: false, times: ["08:00"], lastError } };
