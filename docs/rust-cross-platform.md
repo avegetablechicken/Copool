@@ -1,6 +1,14 @@
 # Rust 跨平台版本
 
-2026-12-13（通用按批次额度有效期与 Codex Credits 有效期）：在共享 `CreditSnapshot` 中新增通用的 `grants: Vec<CreditGrant>`（每项含剩余额度文本 `amount` 与可选到期时间戳 `expiresAt`），经 `CreditSnapshot::set_grants` 按最早到期优先（无到期日排后）稳定排序并同步去重维护 `expiries`，兼容旧缓存和仅返回日期列表的快照。前端 `presentation.js` 的 `balanceTooltips` 通用过滤已耗尽／已过期批次、按到期时刻与单位前缀／后缀合并求和、保留小数并格式化极小余量；`card-view.js` 对所有池统一将每个批次渲染为“额度 · 过期时间”（无批次时回退原有日期提示或未知提示）。Codex 在 `/wham/usage` 返回有限正余额（或工作区省略余额的 `has_credits`）时，非致命请求 `/accounts/{account_id}/remaining_balance` 解析 `expiring_balance_details`（同时补全缺失的工作区 `balance`），直连、远端 daemon 与 CLIProxyAPI 共用。macOS 上 `python3 scripts/test_rust.py --offline` 全量通过：核心 852 项通过、2 项忽略，desktop 9 项通过，前端 281 项在原始文件和 CRLF 临时副本上均通过，`cargo fmt --check`、UI 语法及独立 `proxyd` 检查通过。限制：仅以本地模拟服务验证，未连真实 ChatGPT 接口；本机缺少 Linux musl 交叉编译工具链，尚未重建 `resources/proxyd-prebuilt-archives`（需在具备 `cargo-zigbuild`/`zig` 或 `cross` 的环境运行 `scripts/build_proxyd_prebuilt.sh`）；未在 Windows/Linux 实机或桌面打包应用中验收。
+2026-12-13（审核修复：问候、Antigravity 登录读取、额度显示）：
+- Codex 自动问候只看问候能开启的窗口：5 小时、周、月窗口一视同仁，只有显示了重置时间或 0% 未开始的才算（已用却没有重置时间的读数不说明任何事）。没有这类窗口（如只有积分）时不问候。Codex 与 Antigravity 的空闲窗口以读到它的用量时间为准，同一份读数只自动问候一次，刷新一直失败也不会每 5 分钟重复。前端区分"未知 / 空闲 / 已开始"，问候后读不到窗口不算已开始。
+- Antigravity：Copool 不再写 agy 的 `cache/antigravity-keyring-unavailable` 标记，只读取并遵守 agy 自己写的。手动导入和切换读钥匙环不设 5 秒期限，可以等用户解锁；后台读取超时后，Copool 只在内存中 5 分钟内不再读取。钥匙环优先时，后台读不到钥匙环（锁定、超时、出错）就保持当前账号，不改读 token 文件；钥匙环没有登录或内容无效时仍读文件，与 agy 一致。你手动切换时，可读但无效的 token 文件在确认目标、真正覆盖之前先复制一份到 `antigravity-oauth-token.invalid-<时间>`（权限 0600，同一秒内多份不互相覆盖），钥匙环有效时也一样；目标不存在、钥匙环读取失败都不会动它；Copool 自己发起的后台切换不备份也不覆盖它（钥匙环有效时只写钥匙环，agy 只认文件时切换失败）。读不出的文件保持原样。续期写回只要有一份副本写入即算成功，另一份的失败记入日志。
+- Claude 额外用量按响应的 `currency` 和 `decimal_places` 显示支出和余额（字段缺失时才用美元、两位小数；给了但无法使用的精度或币种，如超过 8 位、负数、非整数、空字符串，显示为未知），新增 `credits.used` 保存带币种的支出文本；旧缓存刷新前仍显示美元。重置券计数与 `scripts/check_claude_resets.py` 一致：暂停、未生效、已过期的券不计，暂时不可用的券计入；任一券的次数或日期无法读取时整块未知。
+- Codex 积分：到期时间超出 9999 年范围记为未知，前端同样校验旧缓存，不再中断卡片渲染；先过滤已用完、已过期的批次，再保留最早到期的 128 条；`account_id` 不是字符串时不查询余额，用量照常解析；0 到 0.5 之间的余额显示为小额（如 `0.25`、`<0.01`），并显示到期提示。
+- Antigravity 经 CLIProxyAPI 查询时，从同一份 `loadCodeAssist` 回复读取套餐和 Google One AI 积分，与直连账号一致，不多发请求。
+- 验证与限制：见本条末尾的测试结果。未用真实账号，未在 Linux Secret Service 或 Windows 实机上验收。
+
+2026-12-13（通用按批次额度有效期与 Codex Credits 有效期）：在共享 `CreditSnapshot` 中新增通用的 `grants: Vec<CreditGrant>`（每项含剩余额度文本 `amount` 与可选到期时间戳 `expiresAt`），经 `CreditSnapshot::set_grants` 按最早到期优先（无到期日排后）稳定排序并同步去重维护 `expiries`，兼容旧缓存和仅返回日期列表的快照。前端 `presentation.js` 的 `balanceTooltips` 通用过滤已耗尽／已过期批次、按到期时刻与单位前缀／后缀合并求和、保留小数并格式化极小余量；`card-view.js` 对所有池统一将每个批次渲染为“额度 · 过期时间”（无批次时回退原有日期提示或未知提示）。Codex 在 `/wham/usage` 返回有限正余额（或工作区省略余额的 `has_credits`）时，非致命请求 `/accounts/{account_id}/remaining_balance` 解析 `expiring_balance_details`（同时补全缺失的工作区 `balance`），直连、远端 daemon 与 CLIProxyAPI 共用。macOS 上 `python3 scripts/test_rust.py --offline` 全量通过：核心 852 项通过、2 项忽略，desktop 9 项通过，前端 281 项在原始文件和 CRLF 临时副本上均通过，`cargo fmt --check`、UI 语法及独立 `proxyd` 检查通过。限制：仅以本地模拟服务验证，未连真实 ChatGPT 接口；Linux musl 归档已在之后重建；未在 Windows/Linux 实机或桌面打包应用中验收。
 
 2026-12-13（Claude 额度）：卡片保留“额度 / Credits”名称，按 OpenQuota 的规则读取 Claude 返回的 `extra_usage`。`usage.credits.usedDollars` 保存已用金额。有正数月度上限时，`usage.credits.balance` 保存扣除支出后的剩余额度，最低为零。卡片按显示偏好展示已用或剩余金额，悬停显示另一项。没有正数上限时只显示正数支出。未启用（含 `out_of_credits`）、缺少有效读数或没有上限且支出为零时显示“--”。不再请求预付余额，旧缓存中的余额不会当作支出，刷新后更新。重置券次数仍独立显示。
 
@@ -18,7 +26,7 @@ macOS 上模拟响应验证通过，核心测试 849 项通过、2 项忽略，�
 
 2026-12-12（Antigravity 额度与项目）：桌面、CLIProxyAPI 中转和远端共用额度查询流程。首次成功请求额度后，桌面保存此次 `loadCodeAssist` 返回的项目、套餐和积分。已有项目时先查额度，查询套餐失败仍保留原项目与积分。两种 Linux 归档均已重新构建。101 项 Antigravity 测试及独立 daemon 检查通过，使用模拟服务验证首次只查询一次项目、后续服务故障仍能刷新额度。
 
-2026-12-12（远端 Linux 守护进程）：用 Rust 1.100.1、cargo-zigbuild 0.23.4 和 Zig 0.16.0 重新构建 x86_64 与 aarch64 两份静态 musl 归档，包含代理认证、Antigravity 项目查询及此前的文件锁更新。`scripts/build_proxyd_prebuilt.sh` 只在构建成功后记录摘要，失败时返回错误。`python3 scripts/verify_proxyd.py` 在 CI 以及 macOS 和 Windows 默认打包检查中核对源码、归档和 ELF 架构。临时副本验证 CRLF 不影响摘要，源码变动、架构错配和归档字节变动均会报错。未向真实远端部署。
+2026-12-12（远端 Linux 守护进程）：用 Rust 1.100.1、cargo-zigbuild 0.23.4 和 Zig 0.16.0 重新构建 x86_64 与 aarch64 两份静态 musl 归档，包含代理认证、Antigravity 项目查询及此前的文件锁更新。`scripts/build_proxyd_prebuilt.sh` 只在构建成功后记录摘要，失败时返回错误。`python3 scripts/verify_proxyd.py` 核对源码、归档和 ELF 架构：CI 中不一致即失败；本地 `build_rust_desktop.py` 打包时只发出警告并继续构建（自 2026-12-13 起）。临时副本验证 CRLF 不影响摘要，源码变动、架构错配和归档字节变动均会报错。未向真实远端部署。
 
 2026-12-12（Antigravity 续期隔离）：显式切换仍按存储策略同步登录。续期对现有的每份登录分别检查账号和令牌代际，仅更新匹配的副本，保留各自的格式和其他字段。文件模式不访问凭据条目。访问令牌不变时仍写回轮换后的刷新令牌。macOS 核心测试通过 845 项，忽略 2 项，使用模拟登录覆盖两处账号不同、条目不可读、令牌轮换，未操作真实凭据。
 
