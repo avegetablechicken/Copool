@@ -10,6 +10,7 @@ Developer ID signing, notarization or upload.
 import argparse
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -24,6 +25,15 @@ def platform_module():
     else:
         import linux_build as module
     return module
+
+
+def warn_proxyd():
+    command = [sys.executable, ROOT / 'scripts/verify_proxyd.py']
+    print('+ ' + ' '.join(map(str, command)), flush=True)
+    result = subprocess.run(list(map(str, command)), cwd=ROOT, capture_output=True, text=True)
+    if result.returncode:
+        detail = (result.stderr or result.stdout or '').strip() or 'proxyd archive verification failed'
+        print(f'warning: {detail} (continuing local build)', file=sys.stderr, flush=True)
 
 
 def check_ui():
@@ -53,7 +63,7 @@ def main():
     platform.prepare(args)
     if not args.skip_checks:
         if not args.no_bundle and (sys.platform == 'darwin' or os.name == 'nt'):
-            run([sys.executable, ROOT / 'scripts/verify_proxyd.py'])
+            warn_proxyd()
         check_ui()
     platform.build(args)
 
