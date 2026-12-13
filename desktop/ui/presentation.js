@@ -64,8 +64,15 @@
     const clamped = Math.max(0, Math.min(100, value));
     return mode === "remaining" ? Math.ceil(clamped) : Math.floor(clamped);
   }
+  /// As the core's displayed_expiry: seconds from 1970 to 9999-12-31, the
+  /// dates that always format; null otherwise.
+  function displayedExpiry(epoch) {
+    return Number.isFinite(epoch) && epoch > 0 && epoch <= 253402300799 ? epoch : null;
+  }
   function formatReset(epoch, locale = "en", timeZone) {
-    if (epoch == null) return "--";
+    // A cached or malformed date beyond those shown reads as none, never
+    // stopping the card list from rendering.
+    if (displayedExpiry(epoch) == null) return "--";
     const date = new Date(epoch * 1000),
       language = resolveLocale(locale);
     const options = timeZone ? { timeZone } : {};
@@ -87,10 +94,7 @@
   /// Time left on the access token in its largest whole unit (minutes round
   /// up), or expired; null without a known expiry.
   function tokenExpiry(epoch, now, locale = "en") {
-    // As the core's displayed_expiry: seconds from 1970 to 9999-12-31, so a
-    // date always formats.
-    if (!Number.isFinite(epoch) || epoch <= 0 || epoch > 253402300799)
-      return null;
+    if (displayedExpiry(epoch) == null) return null;
     const seconds = epoch - now;
     if (seconds <= 0) return { expired: true, remaining: null };
     const [unit, amount] =
@@ -750,7 +754,7 @@
     const inventory = resetInventory(usage, now);
     const types = new Map();
     const resetDates = new Map();
-    const normalizeDate = (at) => (Number.isFinite(at) && at > 0 ? at : null);
+    const normalizeDate = displayedExpiry;
     const addDate = (at, count = 1) => {
       const date = normalizeDate(at);
       resetDates.set(date, (resetDates.get(date) ?? 0) + count);
@@ -765,7 +769,7 @@
       addDate(at, grant.count);
     }
     if (!inventory.grants.length && inventory.count) {
-      const dates = (usage?.resetExpiries ?? []).filter((at) => Number.isFinite(at) && at > now);
+      const dates = (usage?.resetExpiries ?? []).filter((at) => displayedExpiry(at) != null && at > now);
       for (const at of dates) addDate(at);
       if (dates.length < inventory.count) addDate(null, inventory.count - dates.length);
     }
@@ -798,7 +802,7 @@
     ].sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
     const creditDates = [
       ...new Set([
-        ...(usage?.credits?.expiries ?? []).filter((at) => Number.isFinite(at) && at > now),
+        ...(usage?.credits?.expiries ?? []).filter((at) => displayedExpiry(at) != null && at > now),
         ...creditGrants.map((grant) => grant.at).filter((at) => at !== null),
       ]),
     ].sort((a, b) => a - b);

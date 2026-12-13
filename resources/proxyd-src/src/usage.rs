@@ -316,7 +316,9 @@ pub(crate) fn apply_credit_balance(
         return;
     };
     let mut grants = Vec::new();
-    for item in details.iter().take(MAX_CREDIT_GRANTS) {
+    // Spent and expired entries are passed over before any is dropped: of
+    // the rest, those expiring first are kept.
+    for item in details {
         let Some(entry) = item.as_object() else {
             continue;
         };
@@ -337,6 +339,8 @@ pub(crate) fn apply_credit_balance(
         }
         grants.push(CreditGrant { amount, expires_at });
     }
+    grants.sort_by_key(|grant| grant.expires_at.unwrap_or(i64::MAX));
+    grants.truncate(MAX_CREDIT_GRANTS);
     credits.set_grants(grants);
 }
 
@@ -675,6 +679,8 @@ fn credit_amount_from_value(value: &serde_json::Value) -> Option<(String, f64)> 
     }
 }
 
+/// A grant's expiry in Unix seconds, from RFC 3339 text or seconds or
+/// milliseconds; none outside the dates a card can show.
 fn parse_expiry_timestamp(value: &serde_json::Value) -> Option<i64> {
     if let Some(text) = value.as_str() {
         let trimmed = text.trim();
@@ -684,7 +690,7 @@ fn parse_expiry_timestamp(value: &serde_json::Value) -> Option<i64> {
         return chrono::DateTime::parse_from_rfc3339(trimmed)
             .ok()
             .map(|date| date.timestamp())
-            .filter(|ts| *ts > 0);
+            .and_then(crate::models::displayed_expiry);
     }
     value
         .as_f64()
@@ -696,7 +702,7 @@ fn parse_expiry_timestamp(value: &serde_json::Value) -> Option<i64> {
                 seconds as i64
             }
         })
-        .filter(|ts| *ts > 0)
+        .and_then(crate::models::displayed_expiry)
 }
 
 /// When each available reset credit expires, earliest first, as OpenQuota

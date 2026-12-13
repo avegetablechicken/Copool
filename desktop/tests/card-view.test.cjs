@@ -759,6 +759,19 @@ test("Per-grant credit expiries show each amount with its expiry across all pool
     },
   );
 
+  // A date beyond those shown (malformed upstream or cached) reads as unknown,
+  // never stopping the card from rendering, in either reset display.
+  for (const mode of ["used", "remaining"])
+    for (const display of ["countdown", "exact"]) {
+      const huge = 1900000000000000;
+      const view = V.cardView(
+        { id: "a", usage: { credits: { balance: "5", expiries: [huge], grants: [{ amount: "5", expiresAt: huge }] }, resetExpiries: [huge], remainingResetCount: 1 } },
+        context({ pool: "codex", mode, resetDisplay: display }),
+      );
+      assert.equal(view.footer.credits.title, "5 · accounts.card.expiry_unknown");
+    }
+  assert.equal(P.formatReset(1900000000000000, "en"), "--");
+
   // Generic across Antigravity, Grok, and Claude: same grant structure works for any pool.
   assert.equal(
     show({

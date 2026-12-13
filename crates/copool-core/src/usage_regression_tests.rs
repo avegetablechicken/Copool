@@ -749,6 +749,40 @@ async fn codex_credit_grants_fetch_per_amount_expiries_and_drop_spent_or_expired
     apply_credit_balance(&mut snapshot, &json!("not-an-object"), 100);
     assert!(snapshot.credits.as_ref().unwrap().grants.is_empty());
 
+    // An expiry beyond the dates shown is unknown; spent and expired entries
+    // ahead of the cap do not push out a live grant.
+    let mut details: Vec<_> = (0..128)
+        .map(|i| {
+            if i % 2 == 0 {
+                json!({"amount_remaining": "0", "expiry_date": 4_100_000_000_i64})
+            } else {
+                json!({"amount_remaining": "5", "expiry_date": 50})
+            }
+        })
+        .collect();
+    details.push(json!({"amount_remaining": "50", "expiry_date": 4_100_000_000_i64}));
+    details.push(json!({"amount_remaining": "7", "expiry_date": 1_900_000_000_000_000_000_i64}));
+    apply_credit_balance(
+        &mut snapshot,
+        &json!({"expiring_balance_details": details}),
+        100,
+    );
+    let credits = snapshot.credits.as_ref().unwrap();
+    assert_eq!(
+        credits.grants,
+        vec![
+            CreditGrant {
+                amount: "50".into(),
+                expires_at: Some(4_100_000_000),
+            },
+            CreditGrant {
+                amount: "7".into(),
+                expires_at: None,
+            },
+        ]
+    );
+    assert_eq!(credits.expiries, vec![4_100_000_000]);
+
     // Generic CreditSnapshot::set_grants works for any pool's currency/unit labels and deduplicates expiries.
     let mut generic = CreditSnapshot {
         expiries: Vec::new(),
