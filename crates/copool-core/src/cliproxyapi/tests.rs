@@ -411,6 +411,52 @@ async fn each_pool_asks_its_service_and_a_refused_token_says_so() {
     }
 }
 
+// An Antigravity credential's plan and credits come from the same
+// loadCodeAssist reply as its project, as the pool's own accounts' do.
+#[tokio::test]
+async fn an_antigravity_credential_shows_its_plan_and_credits() {
+    let files = json!([credential("antigravity", "aaaa", json!({}))]);
+    let upstream: Upstream = Arc::new(|request| {
+        let url = request["url"].as_str().unwrap();
+        let body = if url.ends_with(":loadCodeAssist") {
+            json!({"paidTier": {"name": "Google AI Pro", "availableCredits": [
+                {"creditType": "GOOGLE_ONE_AI", "creditAmount": "1000", "minimumCreditAmountForUsage": "50"}
+            ]}, "cloudaicompanionProject": "project-1"})
+        } else if url.ends_with(":retrieveUserQuotaSummary") {
+            json!({"groups": [{"displayName": "Gemini Models", "buckets": [
+                {"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.75,
+                    "resetTime": "2099-01-01T00:00:00Z"}
+            ]}]})
+        } else {
+            json!({})
+        };
+        (200, json!({}), body)
+    });
+    let fake = serve(files, upstream, (200, json!({"status": "ok"}))).await;
+    let accounts = connection(&fake)
+        .fetch_accounts(Pool::Antigravity, None, 0)
+        .await
+        .unwrap();
+    let account = &accounts[0];
+    assert_eq!(account.usage_error, None);
+    let usage = account.usage.as_ref().unwrap();
+    assert_eq!(usage.five_hour.as_ref().unwrap().used_percent, 25.0);
+    assert_eq!(usage.plan_type.as_deref(), Some("pro"));
+    assert_eq!(account.plan_type.as_deref(), Some("pro"));
+    let credits = usage.credits.as_ref().unwrap();
+    assert_eq!(credits.balance.as_deref(), Some("1000"));
+    assert!(credits.has_credits);
+    // No request more than the quota's own.
+    let relayed = fake.relayed();
+    assert_eq!(
+        relayed
+            .iter()
+            .filter(|r| r["url"].as_str().unwrap().ends_with(":loadCodeAssist"))
+            .count(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn a_failed_reading_keeps_the_last_one_and_only_asked_cards_are_read() {
     let files = json!([

@@ -62,10 +62,19 @@ impl Network for Relayed<'_> {
     }
 }
 
+/// The credential's quota, with its plan and Google One AI credits read from
+/// the same `loadCodeAssist` reply, as the pool's own accounts' are: no
+/// request more.
 pub(crate) async fn usage(relay: &Relay<'_>, now: i64) -> Result<UsageSnapshot, String> {
     antigravity_cloud::usage_with_assist(&Relayed(relay), TOKEN, None, "", now)
         .await
-        .map(|(usage, _)| usage)
+        .map(|(mut usage, assist)| {
+            if let Some(assist) = assist.as_ref() {
+                usage.plan_type = super::api::plan(assist).or(usage.plan_type);
+                usage.credits = antigravity_cloud::credits(assist).or(usage.credits);
+            }
+            usage
+        })
         .map_err(|failure| match failure {
             Failure::Expired => SIGN_IN_EXPIRED.into(),
             Failure::Denied(error) | Failure::Other(error) => error,
