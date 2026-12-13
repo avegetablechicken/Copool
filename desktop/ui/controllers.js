@@ -884,7 +884,16 @@
         this.onUpdate();
         const replied = this.clock.now();
         // Always fetch usage after the reply; a cached reset cannot confirm this hi.
-        await this.refresh(id);
+        // If another refresh was already running when the reply arrived, wait for it
+        // to finish and refresh right away unless it already showed the 5h window.
+        if (!(await this.refresh(id))) {
+          const limit = replied + SAY_HI_LOOKS[0] * 1000;
+          while (!shown() && this.clock.now() < limit) {
+            await this.clock.sleep(Math.min(1000, limit - this.clock.now()));
+            if (shown()) break;
+            if (await this.refresh(id)) break;
+          }
+        }
         for (const at of SAY_HI_LOOKS) {
           if (shown()) break;
           await this.load();

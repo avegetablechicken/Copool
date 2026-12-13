@@ -332,3 +332,22 @@ test("Codex Plus greetings route to their own account command", async () => {
   assert(calls.some(([name, args]) => name === "say_hi" && args.id === "a"));
   assert(onlyTo(calls, "codex"));
 });
+
+test("saying hi refreshes as soon as a concurrent background refresh ends instead of stalling 10s", async () => {
+  const card = { id: "a", usage: { fiveHour: { resetAt: null } } };
+  let replied;
+  const { model, clock, counts } = greeter("claude", card, ({ refreshes }, { at }) => {
+    if (replied !== undefined && at - replied >= 2000) model.syncActivity([]);
+    if (refreshes >= 1) card.usage.fiveHour.resetAt = at / 1000 + 600;
+  });
+  model.onUpdate = () => {
+    if (model.cardState("a").hi === "received" && replied === undefined) {
+      replied = clock.at;
+      // Simulate a background refresh already in flight when the reply lands.
+      model.syncActivity(["a"]);
+    }
+  };
+  assert.equal(await model.sayHi("a"), "started");
+  assert.equal(counts.refreshes, 1);
+  assert.equal(clock.at - replied, 2000);
+});

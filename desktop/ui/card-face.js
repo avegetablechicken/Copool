@@ -103,7 +103,13 @@
     /// A hi or renewal under way, or just done (card-view.js), in the place of
     /// the card's refresh button.
     function taskIndicator(task, full) {
-      const node = el("span", `icon-btn card-task ${task.done ? "done" : "running"}`);
+      const classes = [
+        "icon-btn",
+        "card-task",
+        task.done && "done",
+        (task.running ?? !task.done) && "running",
+      ].filter(Boolean);
+      const node = el("span", classes.join(" "));
       node.append(icon(task.glyph));
       node.title = task.title;
       node.setAttribute("role", "status");

@@ -231,19 +231,33 @@
     return group.accounts.find((a) => a.available !== false) || group.accounts[0];
   }
   /// A hi or renewal under way, or just done, which takes the place of the
-  /// card's refresh button: its glyph, tooltip and whether it is done.
-  function cardTask(account, ctx) {
+  /// card's refresh button: its glyph, tooltip, whether it is still running
+  /// (pulsing) and whether it is done (green). Once a hi has been answered,
+  /// an ungrouped card yields the slot to its spinning refresh button while
+  /// usage is being fetched; a grouped provider card has no refresh button
+  /// of its own and keeps showing the hi indicator.
+  function cardTask(account, ctx, grouped = false) {
     const { tr } = ctx;
     const ui = uiOf(ctx, account.id);
     if (ui.hi) {
+      if (ui.hi === "received" && !grouped && ui.refreshing) return null;
       const prefix = {
         codex: "accounts.card.codex_say_hi",
         antigravity: "accounts.card.antigravity_say_hi",
       }[ctx.pool] || "accounts.card.say_hi";
-      return { glyph: `say-hi-${ui.hi}`, title: tr(`${prefix}.${ui.hi}`), done: ui.hi === "received" };
+      return {
+        glyph: `say-hi-${ui.hi}`,
+        title: tr(`${prefix}.${ui.hi}`),
+        running: true,
+        done: ui.hi === "received",
+      };
     }
-    if (ui.renewing) return { glyph: "renewal", title: tr("accounts.renewal.renewing"), done: false };
-    if (ui.renewed) return { glyph: "renewal-done", title: tr("accounts.notice.token_renewed"), done: true };
+    if (ui.renewing)
+      return { glyph: "renewal", title: tr("accounts.renewal.renewing"), running: true, done: false };
+    if (ui.renewed) {
+      if (!grouped && ui.refreshing) return null;
+      return { glyph: "renewal-done", title: tr("accounts.notice.token_renewed"), running: false, done: true };
+    }
     return null;
   }
 
@@ -429,7 +443,7 @@
     const ready = sayHi && canSayHi(account, ctx);
     // A hi or renewal shows in the refresh button's place while it lasts; a
     // provider's account, refreshed with its provider, shows it alone.
-    const task = reauthenticate ? null : cardTask(account, ctx);
+    const task = reauthenticate ? null : cardTask(account, ctx, grouped);
     const taskAction = () => ({ kind: "task", button: { place: "footer", ...task }, menu: null });
     if (grouped) {
       if (task) actions.push(taskAction());

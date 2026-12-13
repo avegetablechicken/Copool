@@ -374,25 +374,65 @@ test("The usage warning shows unless the card refreshes, is collapsed or is a pr
 
 test("A hi or renewal takes the refresh button's place: under way, then done", () => {
   const card = { id: "a", isCurrent: true };
-  const task = (ui, pool = "codex") => action(V.cardView(card, context({ pool, ui: () => ui })), "task")?.button;
+  const task = (ui, pool = "codex", grouped = false) =>
+    action(V.cardView(card, context({ pool, ui: () => ui }), grouped), "task")?.button;
   assert.equal(task({}), undefined);
   assert.deepEqual(buttons(V.cardView(card, context())), ["refresh"]);
   assert.deepEqual(task({ hi: "sent" }), {
-    place: "footer", glyph: "say-hi-sent", title: "accounts.card.codex_say_hi.sent", done: false,
+    place: "footer", glyph: "say-hi-sent", title: "accounts.card.codex_say_hi.sent", running: true, done: false,
   });
-  assert.equal(task({ hi: "received" }).done, true);
+  assert.deepEqual(task({ hi: "received" }), {
+    place: "footer", glyph: "say-hi-received", title: "accounts.card.codex_say_hi.received", running: true, done: true,
+  });
   assert.equal(task({ hi: "sent" }, "antigravity").title, "accounts.card.antigravity_say_hi.sent");
   assert.equal(task({ hi: "sent" }, "claude").title, "accounts.card.say_hi.sent");
   assert.deepEqual(task({ renewing: true }), {
-    place: "footer", glyph: "renewal", title: "accounts.renewal.renewing", done: false,
+    place: "footer", glyph: "renewal", title: "accounts.renewal.renewing", running: true, done: false,
   });
   assert.deepEqual(task({ renewed: true }), {
-    place: "footer", glyph: "renewal-done", title: "accounts.notice.token_renewed", done: true,
+    place: "footer", glyph: "renewal-done", title: "accounts.notice.token_renewed", running: false, done: true,
   });
   assert.deepEqual(buttons(V.cardView(card, context({ ui: () => ({ renewed: true }) }))), ["task"]);
+  // Once a hi has been answered, an ungrouped card yields the slot to its
+  // spinning refresh button while usage is being fetched; a grouped provider
+  // card has no refresh button of its own and keeps showing the hi indicator.
+  assert.equal(task({ hi: "received", refreshing: true }, "claude"), undefined);
+  assert.deepEqual(
+    buttons(V.cardView(card, context({ pool: "claude", ui: () => ({ hi: "received", refreshing: true }) }))),
+    ["refresh"],
+  );
+  assert.equal(
+    action(V.cardView(card, context({ pool: "claude", ui: () => ({ hi: "received", refreshing: true }) })), "refresh").button.spinning,
+    true,
+  );
+  assert.deepEqual(task({ hi: "received", refreshing: true }, "claude", true), {
+    place: "footer", glyph: "say-hi-received", title: "accounts.card.say_hi.received", running: true, done: true,
+  });
+  assert.equal(task({ renewed: true, refreshing: true }), undefined);
   // A provider's account, refreshed with its provider, shows its task alone.
   assert.deepEqual(buttons(V.cardView(card, context({ ui: () => ({ hi: "sent" }) }), true)), ["task"]);
   assert.deepEqual(buttons(V.cardView(card, context(), true)), []);
+});
+
+test("card-face paints hi sent, hi waiting, renewal running and renewal done with matching task classes", () => {
+  const { cardFace } = require("./fake-dom.cjs");
+  const card = { id: "a", isCurrent: true };
+  const renderControls = (ui) => {
+    const face = cardFace({
+      pool: "claude",
+      cardContext: () => context({ pool: "claude", ui: () => ui }),
+    });
+    const view = V.cardView(card, face.host.cardContext());
+    return face.cardControls(view.actions, "a@example.com", { account: card });
+  };
+  assert.equal(renderControls({ hi: "sent" }).children[0].className, "icon-btn card-task running");
+  assert.equal(renderControls({ hi: "received" }).children[0].className, "icon-btn card-task done running");
+  assert.equal(
+    renderControls({ hi: "received", refreshing: true }).children[0].className,
+    "icon-btn card-refresh spinning",
+  );
+  assert.equal(renderControls({ renewing: true }).children[0].className, "icon-btn card-task running");
+  assert.equal(renderControls({ renewed: true }).children[0].className, "icon-btn card-task done");
 });
 
 test("A refresh button spins while its card refreshes and gives way to a hi or renewal", () => {
