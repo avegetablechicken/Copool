@@ -1237,6 +1237,185 @@ async fn on_linux_an_item_unreadable_in_the_background_keeps_the_current_login()
     assert_eq!(current(&h).await, [id("alice")]);
 }
 
+/// The copies kept of agy's invalid login files, by their contents.
+fn kept_invalid_files(app: &Application) -> Vec<Vec<u8>> {
+    let path = app.antigravity_token_file();
+    fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("antigravity-oauth-token.invalid-")
+        })
+        .map(|e| fs::read(e.path()).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_switch_replaces_a_login_file_holding_no_login_once_it_keeps_a_copy() {
+    const BROKEN: &[u8] = b"{\"token\":";
+    for storage in [
+        Storage::File("an SSH session"),
+        Storage::ItemFirst,
+        Storage::Keychain,
+    ] {
+        let h = harness(true).await;
+        h.app.set_antigravity_storage(storage);
+        let id = alice_and_bob(&h).await;
+        let path = h.app.antigravity_token_file();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let refresh =
+            |live: Option<Document>| pool_login::antigravity::refresh_token(&live.unwrap().value);
+
+        // No login in the item: following reports the file and keeps the card.
+        *h.live.bytes.lock().unwrap() = None;
+        fs::write(&path, BROKEN).unwrap();
+        assert!(h
+            .app
+            .antigravity_read_live(KeychainAccess::Background)
+            .await
+            .is_err());
+        // A switch to no account, or one the keyring refuses, leaves the
+        // file where it is, and keeps no copy.
+        assert!(h
+            .app
+            .switch_account(Pool::Antigravity, "no-such-account")
+            .await
+            .is_err());
+        if storage != Storage::File("an SSH session") {
+            h.live
+                .read_failed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(h
+                .app
+                .switch_account(Pool::Antigravity, &id("bob"))
+                .await
+                .is_err());
+            h.live
+                .read_failed
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        assert_eq!(fs::read(&path).unwrap(), BROKEN, "{storage:?}");
+        assert!(kept_invalid_files(&h.app).is_empty(), "{storage:?}");
+        // Nor does a switch Copool makes itself.
+        assert!(h
+            .app
+            .antigravity_switch_account(&id("bob"), KeychainAccess::Background)
+            .await
+            .is_err());
+        assert_eq!(fs::read(&path).unwrap(), BROKEN, "{storage:?}");
+
+        // A switch you ask for replaces it, a copy kept that only its owner
+        // reads, as it may hold tokens.
+        h.app
+            .switch_account(Pool::Antigravity, &id("bob"))
+            .await
+            .unwrap();
+        let live = h
+            .app
+            .antigravity_read_live(KeychainAccess::Background)
+            .await;
+        assert_eq!(refresh(live.unwrap()).as_deref(), Some("refresh-bob"));
+        assert_eq!(kept_invalid_files(&h.app), [BROKEN], "{storage:?}");
+        #[cfg(unix)]
+        for entry in fs::read_dir(path.parent().unwrap()).unwrap() {
+            use std::os::unix::fs::PermissionsExt;
+            let entry = entry.unwrap();
+            if entry.file_name().to_string_lossy().contains(".invalid-") {
+                let mode = entry.metadata().unwrap().permissions().mode();
+                assert_eq!(mode & 0o077, 0, "{storage:?}: {mode:o}");
+            }
+        }
+
+        // The keyring holding a login, the broken file beside it is kept
+        // too when replaced.
+        if storage != Storage::File("an SSH session") {
+            fs::write(&path, b"not json").unwrap();
+            h.app
+                .switch_account(Pool::Antigravity, &id("alice"))
+                .await
+                .unwrap();
+            assert_eq!(
+                refresh(token_file(&h.app)).as_deref(),
+                Some("refresh-alice")
+            );
+            // Within the same second as the first copy, which stays.
+            let mut kept = kept_invalid_files(&h.app);
+            kept.sort();
+            assert_eq!(kept, [b"not json".to_vec(), BROKEN.to_vec()], "{storage:?}");
+        }
+
+        // A file that cannot be read is neither copied nor replaced: where
+        // agy keeps to it, the switch fails; else the item takes the login.
+        let _ = fs::remove_file(&path);
+        fs::create_dir(&path).unwrap();
+        let switched = h.app.switch_account(Pool::Antigravity, &id("bob")).await;
+        assert_eq!(
+            switched.is_err(),
+            matches!(storage, Storage::File(_)),
+            "{storage:?}"
+        );
+        assert!(path.is_dir());
+    }
+}
+
+/// A switch Copool makes itself, with the item holding a login: the item
+/// takes the new one, and a login file beside it holding none is left as it
+/// is, with no copy made.
+#[tokio::test]
+async fn a_background_switch_leaves_a_login_file_holding_no_login_beside_a_valid_item() {
+    const BROKEN: &[u8] = b"mock bytes";
+    for storage in [Storage::ItemFirst, Storage::Keychain, Storage::Later] {
+        let h = harness(true).await;
+        h.app.set_antigravity_storage(storage);
+        let id = alice_and_bob(&h).await;
+        h.live
+            .sign_in_as(&login_of("alice", "access-alice", later()), true);
+        let path = h.app.antigravity_token_file();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, BROKEN).unwrap();
+        h.app
+            .antigravity_switch_account(&id("bob"), KeychainAccess::Background)
+            .await
+            .unwrap();
+        assert_eq!(
+            pool_login::antigravity::refresh_token(&h.live.document().value).as_deref(),
+            Some("refresh-bob"),
+            "{storage:?}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), BROKEN, "{storage:?}");
+        assert!(kept_invalid_files(&h.app).is_empty(), "{storage:?}");
+        // A switch you ask for then replaces it, a copy kept.
+        h.app
+            .switch_account(Pool::Antigravity, &id("alice"))
+            .await
+            .unwrap();
+        assert_eq!(
+            pool_login::antigravity::refresh_token(&token_file(&h.app).unwrap().value).as_deref(),
+            Some("refresh-alice"),
+            "{storage:?}"
+        );
+        assert_eq!(kept_invalid_files(&h.app), [BROKEN], "{storage:?}");
+    }
+    // Where agy keeps to its file, a background switch fails rather than
+    // replace it (the file is the login it would follow).
+    let h = harness(true).await;
+    h.app
+        .set_antigravity_storage(Storage::File("an SSH session"));
+    let id = alice_and_bob(&h).await;
+    let path = h.app.antigravity_token_file();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, BROKEN).unwrap();
+    assert!(h
+        .app
+        .antigravity_switch_account(&id("bob"), KeychainAccess::Background)
+        .await
+        .is_err());
+    assert_eq!(fs::read(&path).unwrap(), BROKEN);
+    assert!(kept_invalid_files(&h.app).is_empty());
+}
+
 #[tokio::test]
 async fn where_agy_keeps_to_its_file_the_item_is_neither_read_nor_written() {
     let h = harness(true).await;

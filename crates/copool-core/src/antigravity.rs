@@ -507,6 +507,17 @@ impl Application {
     /// take is not known, so none is followed: the item may well hold
     /// another login than the file.
     async fn antigravity_read_live(&self, access: KeychainAccess) -> Result<Option<Document>> {
+        self.antigravity_read_live_as(access, false).await
+    }
+    /// As `antigravity_read_live`; with `invalid_file_is_none`, a login file
+    /// that can be read but holds no login counts as none, for a switch you
+    /// asked for to replace (keeping its bytes as it does). Following and
+    /// renewing never ask this: for them, the login stays unreadable.
+    async fn antigravity_read_live_as(
+        &self,
+        access: KeychainAccess,
+        invalid_file_is_none: bool,
+    ) -> Result<Option<Document>> {
         let storage = self.antigravity_storage().await;
         let item = self.antigravity_read_item(storage, access).await;
         if storage != Storage::Later {
@@ -519,7 +530,14 @@ impl Application {
                 }
                 _ => {}
             }
-            return match self.antigravity_token_file_login()? {
+            let file = match self.antigravity_token_file_login() {
+                Err(error) if invalid_file_is_none && self.antigravity_token_file_invalid() => {
+                    log::warn!("{error}; the switch replaces it");
+                    None
+                }
+                file => file?,
+            };
+            return match file {
                 Some(file) => Ok(Some(file)),
                 None => item,
             };
@@ -616,6 +634,64 @@ impl Application {
         document.wrapped = cfg!(target_os = "macos");
         Ok(Some(document))
     }
+    /// Whether agy's login file can be read but holds no login.
+    fn antigravity_token_file_invalid(&self) -> bool {
+        std::fs::read(self.antigravity_token_file())
+            .is_ok_and(|bytes| pool_login::antigravity::decode(&bytes).is_none())
+    }
+    /// Whether agy's login file, holding `previous`, may be replaced: always
+    /// when it holds a login. When it holds none, only by a switch you asked
+    /// for (`Interactive`), and only once a copy of it is kept beside it, so
+    /// nothing unreadable is lost; Copool's own switches leave it as it is.
+    fn antigravity_may_replace_token_file(
+        &self,
+        previous: &[u8],
+        access: KeychainAccess,
+    ) -> Result<bool> {
+        if pool_login::antigravity::decode(previous).is_some() {
+            return Ok(true);
+        }
+        if access == KeychainAccess::Background {
+            log::warn!("agy's login file holds no login; it is left for a switch you ask for");
+            return Ok(false);
+        }
+        use std::io::Write;
+        let path = self.antigravity_token_file();
+        let failed =
+            |e: std::io::Error| format!("Could not keep a copy of agy's invalid login file: {e}");
+        // Never over an earlier copy, however soon after it.
+        let now = now_unix_seconds();
+        let mut opened = None;
+        for n in 0..1000 {
+            let suffix = if n == 0 {
+                String::new()
+            } else {
+                format!("-{n}")
+            };
+            let kept = path.with_file_name(format!("{}.invalid-{now}{suffix}", login::TOKEN_FILE));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            // The file may well hold tokens: only its owner reads the copy.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            match options.open(&kept) {
+                Ok(file) => {
+                    opened = Some((kept, file));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(failed(e)),
+            }
+        }
+        let (kept, mut file) =
+            opened.ok_or("Could not keep a copy of agy's invalid login file: no free name")?;
+        file.write_all(previous).map_err(failed)?;
+        log::warn!(
+            "agy's login file held no login; a copy is kept at {}",
+            kept.display()
+        );
+        Ok(true)
+    }
     fn antigravity_save_token_file(&self, login: &Document) -> Result<()> {
         crate::persistence::write_json(&self.antigravity_token_file(), &login.value)
             .map_err(|e| format!("Could not write agy's login file: {e}"))
@@ -624,9 +700,17 @@ impl Application {
     /// credential store write fails.
     async fn antigravity_write_live(&self, login: &Document, access: KeychainAccess) -> Result<()> {
         if let Storage::File(_) = self.antigravity_storage().await {
+            if let Ok(previous) = std::fs::read(self.antigravity_token_file()) {
+                if !self.antigravity_may_replace_token_file(&previous, access)? {
+                    return Err(format!(
+                        "{}: agy's login file holds no login",
+                        login::TOKEN_FILE
+                    ));
+                }
+            }
             return self.antigravity_save_token_file(login);
         }
-        let previous = self.antigravity_write_token_file(login)?;
+        let previous = self.antigravity_write_token_file(login, access)?;
         let written = self
             .antigravity_live()
             .write(pool_login::antigravity::encode(login), access)
@@ -642,7 +726,11 @@ impl Application {
     /// keeps one, else once agy has run here (on macOS, where agy keeps its
     /// login in the Keychain over SSH too, only where it keeps one).
     /// Returns what the file held, when it was written.
-    fn antigravity_write_token_file(&self, login: &Document) -> Result<Option<Option<Vec<u8>>>> {
+    fn antigravity_write_token_file(
+        &self,
+        login: &Document,
+        access: KeychainAccess,
+    ) -> Result<Option<Option<Vec<u8>>>> {
         let path = self.antigravity_token_file();
         // A file that cannot be read could not be put back either: it is
         // left as it is, and the item takes the login all the same, as agy
@@ -658,6 +746,13 @@ impl Application {
         let agy_ran = path.parent().is_some_and(std::path::Path::is_dir);
         if previous.is_none() && (cfg!(target_os = "macos") || !agy_ran) {
             return Ok(None);
+        }
+        // One holding no login is left as one that cannot be read is, unless
+        // a switch you asked for replaces it.
+        if let Some(previous) = &previous {
+            if !self.antigravity_may_replace_token_file(previous, access)? {
+                return Ok(None);
+            }
         }
         self.antigravity_save_token_file(login)?;
         Ok(Some(previous))
@@ -775,8 +870,13 @@ impl Application {
         if crate::provider_accounts::is_card(Pool::Antigravity, id) {
             return self.antigravity_switch_sub2api(id).await;
         }
-        // An item that cannot be read would not take the write either.
-        let live = self.antigravity_read_live(access).await?;
+        // An item that cannot be read would not take the write either. A
+        // switch you ask for replaces a login file agy cannot use either,
+        // once the target is known and a copy of the file is kept; one that
+        // cannot be read at all is left, and the switch with it.
+        let live = self
+            .antigravity_read_live_as(access, access == KeychainAccess::Interactive)
+            .await?;
         // agy keeps to the Gemini API while its settings say so.
         let path = self.antigravity_settings_path();
         let target = self
