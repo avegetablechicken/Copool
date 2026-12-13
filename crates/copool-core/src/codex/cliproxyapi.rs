@@ -1,6 +1,6 @@
 //! The Codex pool's CLIProxyAPI credentials: their usage, asked of ChatGPT
-//! as the pool asks for its own accounts' and read the same way, its idle
-//! Plus window confirmed and its reset credits read as theirs are.
+//! as the pool asks for its own accounts' and read the same way, their idle
+//! windows confirmed and their reset credits read as theirs are.
 use crate::{
     cliproxyapi::{Relay, TOKEN},
     models::UsageSnapshot,

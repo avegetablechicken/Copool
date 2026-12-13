@@ -130,12 +130,12 @@ pub(crate) async fn fetch_usage_from_urls(
     Ok(snapshot)
 }
 
-/// A reading whose five-hour window may be the placeholder ChatGPT reports
-/// for an idle Plus window (empty, resetting five hours from now), read
-/// again through `confirm` across a second boundary: a reset that moved
-/// with the clock is no reset, and the window keeps its quota without a
-/// timer. Each reading's `fetched_at` is when it was answered. A failed
-/// confirmation (`None`) keeps the first reading.
+/// A reading whose unused window(s) may be the placeholder ChatGPT reports
+/// for an unstarted Codex window (empty, resetting one window period from
+/// now), read again through `confirm` across a second boundary: any reset
+/// that moved with the clock is no reset, and that window keeps its quota
+/// without a timer. Each reading's `fetched_at` is when it was answered. A
+/// failed confirmation (`None`) keeps the first reading.
 pub(crate) async fn confirm_idle_window<F, Fut>(first: UsageSnapshot, confirm: F) -> UsageSnapshot
 where
     F: FnOnce() -> Fut,
@@ -153,13 +153,37 @@ where
     let Some(mut latest) = confirm().await else {
         return first;
     };
-    if moving_idle_window(&first, &latest) {
-        if let Some(window) = latest.five_hour.as_mut() {
-            // A rolling placeholder is not an actual reset.
-            // Preserve the window and quota, but omit its timer.
-            window.reset_at = None;
-        }
-    }
+    let clear_if_moving =
+        |before: Option<&UsageWindow>, after: &mut Option<UsageWindow>, period: i64| {
+            if window_moving_idle(
+                before,
+                first.fetched_at,
+                after.as_ref(),
+                latest.fetched_at,
+                period,
+            ) {
+                if let Some(window) = after.as_mut() {
+                    // A rolling placeholder is not an actual reset.
+                    // Preserve the window and quota, but omit its timer.
+                    window.reset_at = None;
+                }
+            }
+        };
+    clear_if_moving(
+        first.five_hour.as_ref(),
+        &mut latest.five_hour,
+        FIVE_HOUR_SECONDS,
+    );
+    clear_if_moving(
+        first.one_week.as_ref(),
+        &mut latest.one_week,
+        ONE_WEEK_SECONDS,
+    );
+    clear_if_moving(
+        first.one_month.as_ref(),
+        &mut latest.one_month,
+        ONE_MONTH_SECONDS,
+    );
     latest
 }
 /// Where the reset credits of a usage endpoint are. The /api/codex/usage
@@ -185,27 +209,51 @@ pub(crate) fn apply_reset_credits(snapshot: &mut UsageSnapshot, value: &serde_js
     }
 }
 
-fn idle_window_candidate(snapshot: &UsageSnapshot) -> bool {
-    snapshot
-        .plan_type
-        .as_deref()
-        .is_some_and(|plan| plan.trim().eq_ignore_ascii_case("plus"))
-        && snapshot.five_hour.as_ref().is_some_and(|window| {
-            window.used_percent == 0.0
-                && [0, FIVE_HOUR_SECONDS].contains(&window.window_seconds)
-                && window.reset_at.is_some_and(|reset| {
-                    (reset - snapshot.fetched_at - FIVE_HOUR_SECONDS).abs() <= 60
-                })
-        })
+fn window_idle_candidate(
+    window: Option<&UsageWindow>,
+    fetched_at: i64,
+    expected_seconds: i64,
+) -> bool {
+    window.is_some_and(|window| {
+        window.used_percent == 0.0
+            && [0, expected_seconds].contains(&window.window_seconds)
+            && window
+                .reset_at
+                .is_some_and(|reset| (reset - fetched_at - expected_seconds).abs() <= 60)
+    })
 }
 
-fn moving_idle_window(first: &UsageSnapshot, latest: &UsageSnapshot) -> bool {
-    if !idle_window_candidate(first) || !idle_window_candidate(latest) {
+fn idle_window_candidate(snapshot: &UsageSnapshot) -> bool {
+    window_idle_candidate(
+        snapshot.five_hour.as_ref(),
+        snapshot.fetched_at,
+        FIVE_HOUR_SECONDS,
+    ) || window_idle_candidate(
+        snapshot.one_week.as_ref(),
+        snapshot.fetched_at,
+        ONE_WEEK_SECONDS,
+    ) || window_idle_candidate(
+        snapshot.one_month.as_ref(),
+        snapshot.fetched_at,
+        ONE_MONTH_SECONDS,
+    )
+}
+
+fn window_moving_idle(
+    first: Option<&UsageWindow>,
+    first_at: i64,
+    latest: Option<&UsageWindow>,
+    latest_at: i64,
+    expected_seconds: i64,
+) -> bool {
+    if !window_idle_candidate(first, first_at, expected_seconds)
+        || !window_idle_candidate(latest, latest_at, expected_seconds)
+    {
         return false;
     }
-    let elapsed = latest.fetched_at - first.fetched_at;
-    let first_reset = first.five_hour.as_ref().and_then(|w| w.reset_at);
-    let latest_reset = latest.five_hour.as_ref().and_then(|w| w.reset_at);
+    let elapsed = latest_at - first_at;
+    let first_reset = first.and_then(|w| w.reset_at);
+    let latest_reset = latest.and_then(|w| w.reset_at);
     match (first_reset, latest_reset) {
         (Some(before), Some(after)) => {
             // Allow a second of rounding/network jitter, never a fixed reset.
@@ -515,11 +563,15 @@ mod idle_window_tests {
     use serde_json::json;
 
     fn reading(now: i64, reset: i64, used: f64) -> UsageSnapshot {
+        reading_with("plus", FIVE_HOUR_SECONDS, now, reset, used)
+    }
+
+    fn reading_with(plan: &str, period: i64, now: i64, reset: i64, used: f64) -> UsageSnapshot {
         parse_payload(
             json!({
-                "plan_type": "plus",
+                "plan_type": plan,
                 "rate_limit": {"primary_window": {
-                    "used_percent": used, "limit_window_seconds": 18000, "reset_at": reset
+                    "used_percent": used, "limit_window_seconds": period, "reset_at": reset
                 }}
             }),
             now,
@@ -556,29 +608,141 @@ mod idle_window_tests {
         let used = reading(now, now + FIVE_HOUR_SECONDS, 3.0);
         let kept = confirm_idle_window(used, || async { panic!("asked again") }).await;
         assert!(kept.five_hour.unwrap().reset_at.is_some());
+        // Weekly-only Pro accounts behave the same: moving clears reset_at, fixed keeps it.
+        let weekly = reading_with("pro", ONE_WEEK_SECONDS, now, now + ONE_WEEK_SECONDS, 0.0);
+        let weekly_moved = confirm_idle_window(weekly.clone(), || async {
+            Some(reading_with(
+                "pro",
+                ONE_WEEK_SECONDS,
+                now + 2,
+                now + 2 + ONE_WEEK_SECONDS,
+                0.0,
+            ))
+        })
+        .await;
+        assert!(weekly_moved.five_hour.is_none());
+        assert_eq!(weekly_moved.one_week.as_ref().unwrap().reset_at, None);
+        let weekly_fixed = confirm_idle_window(weekly, || async {
+            Some(reading_with(
+                "pro",
+                ONE_WEEK_SECONDS,
+                now + 2,
+                now + ONE_WEEK_SECONDS,
+                0.0,
+            ))
+        })
+        .await;
+        assert_eq!(
+            weekly_fixed.one_week.as_ref().unwrap().reset_at,
+            Some(now + ONE_WEEK_SECONDS)
+        );
+        // When five-hour moves while weekly is fixed, only five-hour loses its timer.
+        let mixed = parse_payload(
+            json!({
+                "plan_type": "team",
+                "rate_limit": {
+                    "primary_window": {
+                        "used_percent": 0,
+                        "limit_window_seconds": FIVE_HOUR_SECONDS,
+                        "reset_at": now + FIVE_HOUR_SECONDS
+                    },
+                    "secondary_window": {
+                        "used_percent": 0,
+                        "limit_window_seconds": ONE_WEEK_SECONDS,
+                        "reset_at": now + ONE_WEEK_SECONDS
+                    }
+                }
+            }),
+            now,
+        )
+        .unwrap();
+        let confirmed_mixed = confirm_idle_window(mixed, || async {
+            Some(
+                parse_payload(
+                    json!({
+                        "plan_type": "team",
+                        "rate_limit": {
+                            "primary_window": {
+                                "used_percent": 0,
+                                "limit_window_seconds": FIVE_HOUR_SECONDS,
+                                "reset_at": now + 2 + FIVE_HOUR_SECONDS
+                            },
+                            "secondary_window": {
+                                "used_percent": 0,
+                                "limit_window_seconds": ONE_WEEK_SECONDS,
+                                "reset_at": now + ONE_WEEK_SECONDS
+                            }
+                        }
+                    }),
+                    now + 2,
+                )
+                .unwrap(),
+            )
+        })
+        .await;
+        assert_eq!(confirmed_mixed.five_hour.as_ref().unwrap().reset_at, None);
+        assert_eq!(
+            confirmed_mixed.one_week.as_ref().unwrap().reset_at,
+            Some(now + ONE_WEEK_SECONDS)
+        );
     }
 
     #[test]
-    fn only_empty_plus_windows_near_five_hours_need_confirmation() {
+    fn only_empty_windows_near_their_period_need_confirmation() {
         assert!(idle_window_candidate(&reading(1000, 19000, 0.0)));
         assert!(idle_window_candidate(&reading(1000, 18940, 0.0)));
         assert!(!idle_window_candidate(&reading(1000, 18939, 0.0)));
         assert!(!idle_window_candidate(&reading(1000, 19061, 0.0)));
         assert!(!idle_window_candidate(&reading(1000, 19000, 0.1)));
-        let mut pro = reading(1000, 19000, 0.0);
-        pro.plan_type = Some("pro".into());
-        assert!(!idle_window_candidate(&pro));
+        // Non-Plus plans and weekly/monthly windows are candidates too.
+        assert!(idle_window_candidate(&reading_with(
+            "pro",
+            FIVE_HOUR_SECONDS,
+            1000,
+            19000,
+            0.0
+        )));
+        assert!(idle_window_candidate(&reading_with(
+            "pro",
+            ONE_WEEK_SECONDS,
+            1000,
+            1000 + ONE_WEEK_SECONDS,
+            0.0
+        )));
+        assert!(!idle_window_candidate(&reading_with(
+            "pro",
+            ONE_WEEK_SECONDS,
+            1000,
+            1000 + ONE_WEEK_SECONDS - 61,
+            0.0
+        )));
+        assert!(idle_window_candidate(&reading_with(
+            "free",
+            ONE_MONTH_SECONDS,
+            1000,
+            1000 + ONE_MONTH_SECONDS,
+            0.0
+        )));
     }
 
     #[test]
     fn fixed_resets_or_new_usage_never_confirm_an_idle_window() {
         let first = reading(1000, 19000, 0.0);
-        assert!(moving_idle_window(&first, &reading(1002, 19002, 0.0)));
-        assert!(!moving_idle_window(&first, &reading(1002, 19000, 0.0)));
-        assert!(!moving_idle_window(&first, &reading(1002, 19002, 0.1)));
-        assert!(!moving_idle_window(&first, &reading(1000, 19000, 0.0)));
-        assert!(!moving_idle_window(&first, &reading(1002, 19020, 0.0)));
-        assert!(!moving_idle_window(&first, &reading(999, 19001, 0.0)));
+        let moving = |latest: &UsageSnapshot| {
+            window_moving_idle(
+                first.five_hour.as_ref(),
+                first.fetched_at,
+                latest.five_hour.as_ref(),
+                latest.fetched_at,
+                FIVE_HOUR_SECONDS,
+            )
+        };
+        assert!(moving(&reading(1002, 19002, 0.0)));
+        assert!(!moving(&reading(1002, 19000, 0.0)));
+        assert!(!moving(&reading(1002, 19002, 0.1)));
+        assert!(!moving(&reading(1000, 19000, 0.0)));
+        assert!(!moving(&reading(1002, 19020, 0.0)));
+        assert!(!moving(&reading(999, 19001, 0.0)));
     }
 }
 

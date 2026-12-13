@@ -3,7 +3,7 @@
 //! providers in its own place (the Codex pool's in its account store, see
 //! `codex/sub2api.rs`).
 use crate::{
-    application::{Application, SAY_HI_REQUIRES_PLUS},
+    application::Application,
     models::AccountSummary,
     pool::Pool,
     provider_accounts::{Account, Member},
@@ -265,19 +265,9 @@ impl Application {
         let card = self.card(pool, id);
         // Sub2api's test of a Codex account starts no window.
         if pool == Pool::Codex && card.as_ref().map_or(true, |(m, _)| m.kind == Kind::Sub2api) {
-            return Err(SAY_HI_REQUIRES_PLUS.into());
+            return Err("Sub2api Codex accounts cannot say hi".into());
         }
         let (member, account) = card?;
-        if pool == Pool::Codex {
-            // As for the pool's own accounts: a hi starts only a Plus window.
-            crate::codex::greets(
-                account
-                    .usage
-                    .as_ref()
-                    .and_then(|u| u.plan_type.as_deref())
-                    .or(account.plan_type.as_deref()),
-            )?;
-        }
         match self.member_connection(pool, &member).await? {
             Connection::Sub2api(c) if pool == Pool::Antigravity => {
                 crate::antigravity::sub2api_hello(&c, &account, third_party).await

@@ -445,9 +445,9 @@ impl Connection {
                         account.email = Some(email.to_owned());
                     }
                     account.account_id = value["account_id"].as_str().map(str::to_owned);
-                    // An idle Plus window's optional confirmation keeps the
-                    // first valid reading if confirmation is unavailable, as
-                    // in the pool.
+                    // An idle window's optional confirmation keeps the first
+                    // valid reading if confirmation is unavailable, as in the
+                    // pool.
                     let first = usage::parse_payload(value, now_unix_seconds())?;
                     let confirm = || async {
                         usage::parse_payload(ask().await.ok()?, now_unix_seconds()).ok()

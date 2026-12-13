@@ -195,17 +195,26 @@ test("Used percent floors and remaining percent ceils in a card's rows", () => {
   }
 });
 
-test("An unused five-hour window shows its 0% as not started", () => {
+test("Unused start-on-use windows show their 0% as not started", () => {
   const view = (usage, extra = {}) => V.cardView({ ...a, usage: { ...a.usage, ...usage } }, context(extra));
   const idle = row(view({ fiveHour: { usedPercent: 0, resetAt: null, windowSeconds: 18000 } }), "five-hour");
   assert.equal(idle.window.notStarted, true);
   assert.equal(idle.window.available, true);
   assert.equal(idle.window.primaryPercent, 0);
   assert.equal(idle.reset, "accounts.window.not_started");
-  // A started window, any usage, a missing window or a weekly window is not.
+  // A started window, any usage, or a missing window is not.
   for (const fiveHour of [{ usedPercent: 0, resetAt: 1763216000 }, { usedPercent: 1, resetAt: null }, undefined])
     assert.equal(row(view({ fiveHour }), "five-hour").window.notStarted, false);
-  assert.equal(row(view({ oneWeek: { usedPercent: 0, resetAt: null } }), "one-week").window.notStarted, false);
+  // Codex weekly and monthly windows start on first use too; other pools' weekly windows do not.
+  const idleWeek = row(view({ oneWeek: { usedPercent: 0, resetAt: null } }), "one-week");
+  assert.equal(idleWeek.window.notStarted, true);
+  assert.equal(idleWeek.reset, "accounts.window.not_started");
+  for (const oneWeek of [{ usedPercent: 0, resetAt: 1763216000 }, { usedPercent: 1, resetAt: null }])
+    assert.equal(row(view({ oneWeek }), "one-week").window.notStarted, false);
+  const idleMonth = row(view({ fiveHour: null, oneWeek: null, oneMonth: { usedPercent: 0, resetAt: null } }), "one-month");
+  assert.equal(idleMonth.window.notStarted, true);
+  assert.equal(idleMonth.reset, "accounts.window.not_started");
+  assert.equal(row(view({ oneWeek: { usedPercent: 0, resetAt: null } }, { pool: "claude" }), "one-week").window.notStarted, false);
   // The third-party pool's own five-hour window, once shown.
   const third = view({ thirdPartyFiveHour: { usedPercent: 0, resetAt: null } }, {
     pool: "antigravity",
@@ -751,7 +760,7 @@ test("Antigravity cards say hi, its Sub2api cards too; Grok never does", () => {
   // A CLIProxyAPI credential's hi starts its windows as the pool's own do.
   const cpa = { id: "sub2api-p-1", sourceTag: "CLIPROXYAPI", providerKind: "cliproxyapi" };
   assert.equal(V.supportsSayHi({ ...cpa, planType: "plus" }, "codex"), true);
-  assert.equal(V.supportsSayHi({ ...cpa, planType: "pro" }, "codex"), false);
+  assert.equal(V.supportsSayHi({ ...cpa, planType: "pro" }, "codex"), true);
   assert.equal(V.supportsSayHi({ ...cpa, planType: "plus", providerKind: "sub2api" }, "codex"), false);
   assert.equal(V.supportsSayHi(cpa, "claude"), true);
   assert.equal(V.supportsSayHi(cpa, "antigravity"), true);
@@ -792,15 +801,24 @@ test("A card's model switch chooses the pool its hi greets", () => {
   assert.equal(V.helloTarget({ id: "b", usage: { fiveHour: { usedPercent: 3 } } }, context()), null);
 });
 
-test("Codex greetings are limited to idle official Plus cards", () => {
+test("Codex greetings apply to non-Sub2api cards of any plan with an idle window", () => {
   const can = (account, pool = "codex") => V.canSayHi(account, context({ pool }));
   const card = { id: "a", planType: "plus", usage: {} };
   assert.equal(can(card), true);
   assert.equal(can({ ...card, usage: null }), false);
   assert.equal(can({ ...card, sourceTag: "SUB2API", providerKind: "sub2api" }), false);
-  for (const planType of ["pro", "free", "team", ""]) assert.equal(can({ ...card, planType }), false);
-  assert.equal(can({ ...card, usage: { planType: "pro" } }), false);
+  for (const planType of ["pro", "free", "team", ""]) assert.equal(can({ ...card, planType }), true);
+  assert.equal(can({ ...card, usage: { planType: "pro" } }), true);
   assert.equal(can({ ...card, usage: { fiveHour: { resetAt: NOW + 100 } } }), false);
+  // Weekly-only (Pro) and monthly-only (Free) Codex cards check their sole window.
+  assert.equal(can({ ...card, planType: "pro", usage: { oneWeek: { usedPercent: 0, resetAt: null } } }), true);
+  assert.equal(can({ ...card, planType: "pro", usage: { oneWeek: { usedPercent: 0, resetAt: NOW + 604800 } } }), false);
+  assert.equal(can({ ...card, planType: "pro", usage: { oneWeek: { usedPercent: 40, resetAt: NOW - 10 } } }), true);
+  assert.equal(can({ ...card, planType: "free", usage: { oneMonth: { usedPercent: 0, resetAt: null } } }), true);
+  assert.equal(can({ ...card, planType: "free", usage: { oneMonth: { usedPercent: 0, resetAt: NOW + 2592000 } } }), false);
+  // Active 5h with an unstarted 1w still allows greeting; used 1w without reset does not.
+  assert.equal(can({ ...card, usage: { fiveHour: { usedPercent: 10, resetAt: NOW + 100 }, oneWeek: { usedPercent: 0, resetAt: null } } }), true);
+  assert.equal(can({ ...card, usage: { fiveHour: { usedPercent: 10, resetAt: NOW + 100 }, oneWeek: { usedPercent: 25, resetAt: null } } }), false);
   assert.equal(can({ ...card, planType: "max" }, "claude"), true);
 });
 

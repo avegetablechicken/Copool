@@ -326,11 +326,18 @@ test("A hi under way is not sent again, and a busy card's is not sent", async ()
   assert.equal(calls.filter(([name]) => name === "say_hi").length, 1);
 });
 
-test("Codex Plus greetings route to their own account command", async () => {
+test("Codex greetings route to their own account command and confirm weekly-only windows", async () => {
   const { model, calls } = fixture("codex");
   assert.equal(await model.sayHi("a"), "started");
   assert(calls.some(([name, args]) => name === "say_hi" && args.id === "a"));
   assert(onlyTo(calls, "codex"));
+  // Weekly-only Pro card (no 5h window) waits until oneWeek.resetAt appears.
+  const weekly = { id: "pro", planType: "pro", usage: { oneWeek: { usedPercent: 0, resetAt: null } } };
+  const { model: proModel, counts } = greeter("codex", weekly, ({ refreshes }, { at }) => {
+    if (refreshes >= 2) weekly.usage.oneWeek.resetAt = at / 1000 + 604800;
+  });
+  assert.equal(await proModel.sayHi("pro"), "started");
+  assert.equal(counts.refreshes, 2);
 });
 
 test("saying hi refreshes as soon as a concurrent background refresh ends instead of stalling 10s", async () => {

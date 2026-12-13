@@ -35,16 +35,6 @@ type Result<T> = std::result::Result<T, String>;
 /// The pool's file in Copool's data directory.
 pub(crate) const FILE: &str = "codex-accounts.json";
 pub(crate) const SIGN_IN_EXPIRED: &str = "error.accounts.sign_in_expired";
-pub(crate) const SAY_HI_REQUIRES_PLUS: &str = "Say hi requires a ChatGPT Plus account";
-/// Whether an account of this plan can say hi: only a Plus account's hi
-/// starts its window, whoever's the account is.
-pub(crate) fn greets(plan: Option<&str>) -> Result<()> {
-    if plan.unwrap_or_default().trim().eq_ignore_ascii_case("plus") {
-        Ok(())
-    } else {
-        Err(SAY_HI_REQUIRES_PLUS.into())
-    }
-}
 
 /// What the pool adds to its accounts.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -603,8 +593,8 @@ impl Application {
             )
             .await
     }
-    /// Says hi with a ChatGPT Plus account, with the login Codex renewed if
-    /// it is newer.
+    /// Says hi with a Codex account, with the login Codex renewed if it is
+    /// newer.
     async fn codex_hello(&self, id: &str) -> Result<Hello> {
         let account = self
             .codex_load()?
@@ -612,14 +602,6 @@ impl Application {
             .into_iter()
             .find(|a| a.id == id)
             .ok_or("Account not found")?;
-        greets(
-            account
-                .usage
-                .as_ref()
-                .and_then(|u| u.plan_type.as_deref())
-                .filter(|p| !p.trim().is_empty())
-                .or(account.plan.as_deref()),
-        )?;
         let live = self
             .codex_read_live()
             .ok()

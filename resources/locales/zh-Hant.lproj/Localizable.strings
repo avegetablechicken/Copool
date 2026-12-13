@@ -537,16 +537,16 @@
 
 "accounts.proxy.enabled" = "啟用代理";
 
-"accounts.card.codex_say_hi.help" = "向 Codex 打個招呼，立即開始 5 小時計時";
+"accounts.card.codex_say_hi.help" = "向 Codex 打個招呼，立即開始額度視窗計時";
 "accounts.card.codex_say_hi.sent" = "已傳送招呼，等待 Codex 回覆";
-"accounts.card.codex_say_hi.received" = "已收到 Codex 回覆，等待 5 小時計時顯示";
-"error.codex.say_hi_window_not_started" = "Codex 已接受招呼，但 5 小時計時沒有開始";
+"accounts.card.codex_say_hi.received" = "已收到 Codex 回覆，等待額度視窗計時顯示";
+"error.codex.say_hi_window_not_started" = "Codex 已接受招呼，但額度視窗計時沒有開始";
 
 "accounts.say_hi.add" = "新增時間";
 "accounts.say_hi.remove" = "刪除";
 "accounts.say_hi.now" = "立即打招呼";
 "accounts.say_hi.auto" = "自動打招呼";
-"accounts.say_hi.auto_help" = "5h 視窗結束後自動打招呼。";
+"accounts.say_hi.auto_help" = "額度視窗閒置後自動打招呼。";
 "accounts.say_hi.during" = "時段";
 "accounts.say_hi.during_help" = "依本地時間執行，僅在此時間範圍內自動打招呼；起點晚於終點可跨午夜。";
 "accounts.say_hi.range_start" = "開始時間";

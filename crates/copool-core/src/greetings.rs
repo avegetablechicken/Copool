@@ -109,27 +109,18 @@ fn normalize_auto_range(
         _ => Err("Invalid auto greeting range; provide both start and end".into()),
     }
 }
-/// A card that may say hi: any Claude or Antigravity card; a Codex Plus
-/// card, not a Sub2api provider's; never a deleted one.
+/// A card that may say hi: any Claude, Antigravity or Codex card, except a
+/// Codex Sub2api provider's; never a deleted one.
 fn eligible(account: &AccountSummary, pool: Pool) -> bool {
     !account.awaiting_first_request
         && account.display_status != "deleted"
         && match pool {
             Pool::Claude | Pool::Antigravity => true,
-            // Grok has no five-hour window to start.
+            // Grok has no window to start.
             Pool::Grok => false,
             // Sub2api's test starts no Codex window; a CLIProxyAPI
             // credential's hi does, as the pool's own accounts' does.
-            Pool::Codex => {
-                account.provider_kind.as_deref() != Some(Kind::Sub2api.name())
-                    && account
-                        .usage
-                        .as_ref()
-                        .and_then(|u| u.plan_type.as_deref())
-                        .filter(|s| !s.trim().is_empty())
-                        .or(account.plan_type.as_deref())
-                        .is_some_and(|p| p.trim().eq_ignore_ascii_case("plus"))
-            }
+            Pool::Codex => account.provider_kind.as_deref() != Some(Kind::Sub2api.name()),
         }
 }
 impl GreetingSchedule {
@@ -174,31 +165,29 @@ impl GreetingSchedule {
         day: &str,
         time: &str,
     ) -> (Option<i64>, bool) {
-        // The earliest of its five-hour windows whose weekly/monthly quota is
-        // not full and that is idle now. An Antigravity window without a reset
-        // is idle now, each time it is: it reports none until a hi starts it,
-        // never the reset it last had. An Antigravity pool reporting no
-        // five-hour window has none a hi could start (`hello_targets` leaves
-        // it out), so it is never idle.
+        // The earliest of the card's start-on-use windows whose quota is not
+        // full and that is idle now. An Antigravity or Codex window without a
+        // reset is idle now, each time it is: it reports none until a hi
+        // starts it, never the reset it last had. An Antigravity pool
+        // reporting no five-hour window has none a hi could start
+        // (`hello_targets` leaves it out), so it is never idle.
         let antigravity = pool == Pool::Antigravity;
-        let idle = if antigravity { now } else { 0 };
-        let offset = account
-            .usage
-            .as_ref()
-            .and_then(|u| u.five_hour.as_ref())
-            .and_then(|w| w.clock_offset_seconds)
-            .unwrap_or(0);
-        let Some(reset) = account
-            .usage
-            .as_ref()
-            .and_then(|u| {
-                greeting_pools(u, now)
-                    .filter(|(five, exhausted)| !exhausted && (five.is_some() || !antigravity))
-                    .map(|(five, _)| five.and_then(|w| w.reset_at).unwrap_or(idle))
-                    .min()
-            })
-            .filter(|reset| *reset <= now.saturating_add(offset))
-        else {
+        let idle = if matches!(pool, Pool::Antigravity | Pool::Codex) {
+            now
+        } else {
+            0
+        };
+        let Some(reset) = account.usage.as_ref().and_then(|u| {
+            greeting_pools(pool, u, now)
+                .into_iter()
+                .filter(|(window, exhausted)| !exhausted && (window.is_some() || !antigravity))
+                .filter_map(|(window, _)| {
+                    let offset = window.and_then(|w| w.clock_offset_seconds).unwrap_or(0);
+                    let reset = window.and_then(|w| w.reset_at).unwrap_or(idle);
+                    (reset <= now.saturating_add(offset)).then_some(reset)
+                })
+                .min()
+        }) else {
             return (None, false);
         };
         let auto = (self.auto
@@ -250,13 +239,40 @@ pub(crate) fn window_exhausted(window: &crate::models::UsageWindow, now: i64) ->
         .reset_at
         .is_none_or(|reset| reset > now.saturating_add(offset))
 }
-/// Each pool reported by the card: its five-hour window and whether any of its
-/// longer-period windows (weekly, or monthly when present) is full and has not
-/// reset yet.
-fn greeting_pools(
-    usage: &crate::models::UsageSnapshot,
+/// Each window a greeting can start on this card, paired with whether the
+/// pool's quota is already full and has not reset yet.
+/// For Codex, any window (five-hour, weekly, or monthly) starts on first use:
+/// weekly-only accounts (e.g. Pro) greet their weekly window, monthly-only
+/// accounts (e.g. Free) greet their monthly window, and accounts with both a
+/// five-hour and a longer window also greet when the longer window is known
+/// to be unstarted (`0%` with no reset) or past its reset.
+fn greeting_pools<'a>(
+    pool: Pool,
+    usage: &'a crate::models::UsageSnapshot,
     now: i64,
-) -> impl Iterator<Item = (Option<&crate::models::UsageWindow>, bool)> {
+) -> Vec<(Option<&'a crate::models::UsageWindow>, bool)> {
+    if pool == Pool::Codex {
+        let exhausted = [&usage.five_hour, &usage.one_week, &usage.one_month]
+            .into_iter()
+            .flatten()
+            .any(|w| window_exhausted(w, now));
+        let mut windows = Vec::new();
+        if let Some(five) = usage.five_hour.as_ref() {
+            windows.push((Some(five), exhausted));
+            for longer in [usage.one_week.as_ref(), usage.one_month.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                if longer.reset_at.is_some() || longer.used_percent == 0.0 {
+                    windows.push((Some(longer), exhausted));
+                }
+            }
+        } else {
+            let primary = usage.one_week.as_ref().or(usage.one_month.as_ref());
+            windows.push((primary, exhausted));
+        }
+        return windows;
+    }
     let primary_exhausted = usage
         .one_week
         .as_ref()
@@ -265,28 +281,41 @@ fn greeting_pools(
             .one_month
             .as_ref()
             .is_some_and(|w| window_exhausted(w, now));
-    std::iter::once((usage.five_hour.as_ref(), primary_exhausted)).chain(
-        usage.third_party_five_hour.as_ref().map(|five| {
-            let exhausted = usage
-                .third_party_one_week
-                .as_ref()
-                .is_some_and(|w| window_exhausted(w, now));
-            (Some(five), exhausted)
-        }),
-    )
+    let mut pools = vec![(usage.five_hour.as_ref(), primary_exhausted)];
+    if let Some(five) = usage.third_party_five_hour.as_ref() {
+        let exhausted = usage
+            .third_party_one_week
+            .as_ref()
+            .is_some_and(|w| window_exhausted(w, now));
+        pools.push((Some(five), exhausted));
+    }
+    pools
 }
-/// A card's five-hour windows: its own, and Antigravity's third-party pool
-/// when reported.
-fn five_hour_windows(
-    usage: &crate::models::UsageSnapshot,
-) -> impl Iterator<Item = Option<&crate::models::UsageWindow>> {
-    std::iter::once(usage.five_hour.as_ref()).chain(usage.third_party_five_hour.as_ref().map(Some))
-}
-/// Whether every five-hour window of the card shows a reset to come: the hi
+/// Whether every start-on-use window of the card shows a reset to come: the hi
 /// started them.
-fn windows_started(account: &AccountSummary, now: i64) -> bool {
-    account.usage.as_ref().is_some_and(|u| {
-        five_hour_windows(u).all(|w| w.and_then(|w| w.reset_at).is_some_and(|r| r > now))
+fn windows_started(pool: Pool, account: &AccountSummary, now: i64) -> bool {
+    let active = |w: Option<&crate::models::UsageWindow>| {
+        w.is_some_and(|w| {
+            let offset = w.clock_offset_seconds.unwrap_or(0);
+            w.reset_at.is_some_and(|r| r > now.saturating_add(offset))
+        })
+    };
+    account.usage.as_ref().is_some_and(|u| match pool {
+        Pool::Codex => {
+            if let Some(five) = u.five_hour.as_ref() {
+                active(Some(five))
+                    && [u.one_week.as_ref(), u.one_month.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .filter(|w| w.reset_at.is_some() || w.used_percent == 0.0)
+                        .all(|w| active(Some(w)))
+            } else {
+                active(u.one_week.as_ref().or(u.one_month.as_ref()))
+            }
+        }
+        _ => std::iter::once(u.five_hour.as_ref())
+            .chain(u.third_party_five_hour.as_ref().map(Some))
+            .all(active),
     })
 }
 /// How often a pool's cards are read for automatic greetings. Reading them
@@ -453,7 +482,7 @@ impl Application {
                                         let _ = app.refresh_usage(pool, &id).await;
                                         let cards = app.accounts(pool).await;
                                         if cards.is_ok_and(|cards| cards.iter().any(|a| a.id == id
-                                            && windows_started(a, chrono::Utc::now().timestamp()))) { break; }
+                                            && windows_started(pool, a, chrono::Utc::now().timestamp()))) { break; }
                                     }
                                     });
                                 }
@@ -537,6 +566,7 @@ mod tests {
         assert_eq!(s.due(Pool::Claude, &account, 400, "d", "t"), (None, false));
         // Started windows of both pools.
         assert!(windows_started(
+            Pool::Antigravity,
             &AccountSummary {
                 usage: Some(usage(active.clone(), active.clone())),
                 ..account.clone()
@@ -544,12 +574,170 @@ mod tests {
             100
         ));
         assert!(!windows_started(
+            Pool::Antigravity,
             &AccountSummary {
                 usage: Some(usage(active, idle)),
                 ..account.clone()
             },
             100
         ));
+    }
+    #[test]
+    fn codex_greets_any_plan_and_weekly_or_monthly_only_windows() {
+        let stored: crate::models::StoredAccount = serde_json::from_value(serde_json::json!({
+            "id":"test", "label":"test", "accountId":"test", "addedAt":0, "updatedAt":0, "authJson":{}
+        }))
+        .unwrap();
+        let mut account = stored.to_summary(None);
+        for plan in ["plus", "pro", "prolite", "team", "free"] {
+            account.plan_type = Some(plan.into());
+            account.provider_kind = None;
+            assert!(eligible(&account, Pool::Codex), "{plan}");
+            account.provider_kind = Some(Kind::CliProxyApi.name().into());
+            assert!(eligible(&account, Pool::Codex), "cliproxyapi {plan}");
+            account.provider_kind = Some(Kind::Sub2api.name().into());
+            assert!(!eligible(&account, Pool::Codex), "sub2api {plan}");
+        }
+        account.provider_kind = None;
+        account.plan_type = Some("pro".into());
+
+        let mut s = GreetingSchedule {
+            auto: true,
+            times: vec!["08:00".into()],
+            ..Default::default()
+        };
+        // Weekly-only Pro account before any usage (rolling reset cleared to None): due now.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "planType": "pro",
+                "oneWeek": {"usedPercent": 0, "windowSeconds": 604800},
+                "fetchedAt": 100
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            s.due(Pool::Codex, &account, 100, "2026-12-13", "08:00"),
+            (Some(100), true)
+        );
+        assert!(!windows_started(Pool::Codex, &account, 100));
+
+        // After greeting locks the weekly reset in the future: started, not due.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "planType": "pro",
+                "oneWeek": {"usedPercent": 0, "windowSeconds": 604800, "resetAt": 604900},
+                "fetchedAt": 102
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            s.due(Pool::Codex, &account, 102, "2026-12-13", "08:00"),
+            (None, false)
+        );
+        assert!(windows_started(Pool::Codex, &account, 102));
+
+        // Exhausted weekly window before its reset is skipped.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "planType": "pro",
+                "oneWeek": {"usedPercent": 100, "windowSeconds": 604800, "resetAt": 604900},
+                "fetchedAt": 200
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            s.due(Pool::Codex, &account, 200, "2026-12-13", "08:00"),
+            (None, false)
+        );
+
+        // Next week: even if a refresh cleared the new rolling reset to None,
+        // auto-greet fires again once past retry_after.
+        s.last_auto = Some(100);
+        s.retry_after = 400;
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "planType": "pro",
+                "oneWeek": {"usedPercent": 0, "windowSeconds": 604800},
+                "fetchedAt": 605000
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            s.due(Pool::Codex, &account, 605000, "2026-12-20", "08:00"),
+            (Some(605000), true)
+        );
+
+        // Cached past weekly reset also triggers, using the expired reset timestamp.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "planType": "pro",
+                "oneWeek": {"usedPercent": 40, "windowSeconds": 604800, "resetAt": 604900},
+                "fetchedAt": 604800
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            s.due(Pool::Codex, &account, 605000, "2026-12-20", "08:00"),
+            (Some(604900), true)
+        );
+
+        // Monthly-only Codex Free account.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "planType": "free",
+                "oneMonth": {"usedPercent": 0, "windowSeconds": 2592000},
+                "fetchedAt": 100
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            s.due(Pool::Codex, &account, 700, "2026-12-20", "08:00"),
+            (Some(700), true)
+        );
+        assert!(!windows_started(Pool::Codex, &account, 700));
+        account
+            .usage
+            .as_mut()
+            .unwrap()
+            .one_month
+            .as_mut()
+            .unwrap()
+            .reset_at = Some(2592700);
+        assert_eq!(
+            s.due(Pool::Codex, &account, 700, "2026-12-20", "08:00"),
+            (None, false)
+        );
+        assert!(windows_started(Pool::Codex, &account, 700));
+
+        // Account with active 5h and unstarted 1w still greets to start 1w;
+        // used 1w without resetAt does not falsely trigger.
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "planType": "plus",
+                "fiveHour": {"usedPercent": 10, "windowSeconds": 18000, "resetAt": 18700},
+                "oneWeek": {"usedPercent": 0, "windowSeconds": 604800},
+                "fetchedAt": 700
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            s.due(Pool::Codex, &account, 700, "2026-12-20", "08:00"),
+            (Some(700), true)
+        );
+        assert!(!windows_started(Pool::Codex, &account, 700));
+        account
+            .usage
+            .as_mut()
+            .unwrap()
+            .one_week
+            .as_mut()
+            .unwrap()
+            .used_percent = 25.0;
+        assert_eq!(
+            s.due(Pool::Codex, &account, 700, "2026-12-20", "08:00"),
+            (None, false)
+        );
+        assert!(windows_started(Pool::Codex, &account, 700));
     }
     #[test]
     fn auto_waits_for_reset_and_daily_times_are_not_replayed() {
@@ -894,7 +1082,7 @@ mod tests {
         write_json(
             &app.paths.data_dir.join(crate::codex::FILE),
             &serde_json::json!({"accounts":[{
-                "id":"a", "label":"test", "workspaceId":"a", "plan":"plus",
+                "id":"a", "label":"test", "workspaceId":"a", "plan":"pro",
                 "addedAt":0, "updatedAt":0, "document":{}
             }]}),
         )

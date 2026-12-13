@@ -57,7 +57,7 @@
     return {
       // A missing window (e.g. no five-hour limit) has no data to show.
       available: P.displayPercent(window) !== null,
-      // A five-hour window starts on first use. Unused, it has a real 0% but no
+      // A window that starts on first use has a real 0% when unused, but no
       // reset; a countdown would read as an open window, as in OpenQuota.
       notStarted: startsOnUse && P.displayPercent(window) === 0 && window?.resetAt == null,
       tone: P.usageTone(window, now),
@@ -79,6 +79,7 @@
     const usage = account.usage;
     const credits = usage?.credits;
     const window = (value, startsOnUse) => windowView(value, mode, formatDate, now, startsOnUse);
+    const codexStartsOnUse = ctx.pool === "codex";
     return {
       credits: credits?.unlimited
         ? "unlimited"
@@ -88,9 +89,9 @@
             ? String(Math.round(Number(credits.balance)))
             : credits.balance,
       fiveHour: window(usage?.fiveHour, true),
-      oneWeek: window(usage?.oneWeek),
+      oneWeek: window(usage?.oneWeek, codexStartsOnUse),
       // Codex Free's 30-day monthly window, shown only when reported.
-      oneMonth: window(usage?.oneMonth),
+      oneMonth: window(usage?.oneMonth, codexStartsOnUse),
       // Claude's weekly Fable window, shown only on accounts that report it.
       fableOneWeek: window(usage?.fableOneWeek),
       // Antigravity's third-party (Claude) pool.
@@ -178,23 +179,37 @@
     return lines.join("\n");
   }
 
-  /// Claude and Antigravity cards and Codex Plus cards but Sub2api's can
-  /// say hi.
+  /// Claude, Antigravity and Codex cards except Codex Sub2api's can say hi.
   function supportsSayHi(account, pool) {
     if (pool === "claude" || pool === "antigravity") return true;
-    // Grok has no five-hour window to start.
+    // Grok has no window to start.
     if (pool === "grok") return false;
-    const plan = (account.usage?.planType?.trim() || account.planType || "").trim().toLowerCase();
     // Sub2api's test starts no Codex window; a CLIProxyAPI credential's hi
     // does, as the pool's own accounts' does.
-    return account.providerKind !== "sub2api" && plan === "plus";
+    return account.providerKind !== "sub2api";
   }
   /// Known usage with no future reset indicates an idle window; Antigravity's
   /// third-party (Claude) pool has its own, idle as well when reported so.
+  /// For Codex, any start-on-use window (five-hour, weekly or monthly) can be
+  /// idle: weekly-only (Pro) and monthly-only (Free) accounts check their sole
+  /// window, and accounts with both check five-hour as well as a longer window
+  /// that is unstarted (0% with no reset) or past its reset.
   /// A hi to one pool alone (`target`, as helloTarget) looks at its window.
   function fiveHourIdle(account, pool, target = null, now = Date.now() / 1000) {
     if (!account.usage) return false;
-    const idle = (window) => !(window?.resetAt > now);
+    const idle = (window) => !(window?.resetAt > now + (window?.clockOffsetSeconds ?? 0));
+    if (pool === "codex") {
+      const { fiveHour, oneWeek, oneMonth } = account.usage;
+      if (fiveHour) {
+        if (idle(fiveHour)) return true;
+        for (const longer of [oneWeek, oneMonth]) {
+          if (longer && (longer.resetAt != null || P.displayPercent(longer) === 0) && idle(longer))
+            return true;
+        }
+        return false;
+      }
+      return idle(oneWeek ?? oneMonth);
+    }
     const third = account.usage.thirdPartyFiveHour;
     if (target === true) return !!third && idle(third);
     if (target === false) return idle(account.usage.fiveHour);

@@ -436,7 +436,7 @@ async fn empty_plus_window_is_confirmed_once_on_the_same_endpoint() {
 #[tokio::test]
 async fn explicit_codex_greeting_sends_without_usage_preflight_or_reset_shortcut() {
     use serde_json::json;
-    for succeeds in [true, false] {
+    for (plan, succeeds) in [("plus", true), ("pro", true), ("pro", false)] {
         let (_dir, app) = super::fixture();
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = requests.clone();
@@ -463,12 +463,19 @@ async fn explicit_codex_greeting_sends_without_usage_preflight_or_reset_shortcut
         )
         .unwrap();
         let mut account = super::stored("greeting", "fixture-user", "greeting-workspace");
-        account["planType"] = json!("plus");
+        account["plan"] = json!(plan);
         // Even a future cached reset must not silently turn a click into success.
-        account["usage"] = json!({"fetchedAt": 1, "planType": "plus", "fiveHour": {
-            "usedPercent": 0, "windowSeconds": 18000,
-            "resetAt": crate::utils::now_unix_seconds() + 18000
-        }});
+        account["usage"] = if plan == "pro" {
+            json!({"fetchedAt": 1, "planType": "pro", "oneWeek": {
+                "usedPercent": 0, "windowSeconds": 604800,
+                "resetAt": crate::utils::now_unix_seconds() + 604800
+            }})
+        } else {
+            json!({"fetchedAt": 1, "planType": "plus", "fiveHour": {
+                "usedPercent": 0, "windowSeconds": 18000,
+                "resetAt": crate::utils::now_unix_seconds() + 18000
+            }})
+        };
         super::save_fixture(&app, json!({"accounts": [account]}));
         let result = app.say_hi(Pool::Codex, "greeting").await;
         assert_eq!(result.is_ok(), succeeds, "{result:?}");

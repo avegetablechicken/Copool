@@ -8,7 +8,6 @@ use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
 
 type Result<T> = std::result::Result<T, String>;
-pub(crate) const SAY_HI_REQUIRES_PLUS: &str = "Say hi requires a ChatGPT Plus account";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
