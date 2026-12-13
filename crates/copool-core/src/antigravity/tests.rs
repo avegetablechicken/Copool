@@ -920,28 +920,30 @@ async fn macos_keychain_approval_can_take_longer_than_the_linux_timeout() {
 }
 
 #[tokio::test]
-async fn keyring_timeout_uses_file_and_remembers_agys_timeout_marker() {
+async fn an_explicit_import_waits_for_a_slow_keyring_and_leaves_agys_marker_alone() {
     let h = harness(false).await;
     h.app
         .set_antigravity_settings(h._dir.path().join("agy/settings.json"));
-    h.live.sign_in(&login_of("alice", "access-alice", later()));
+    let alice = login_of("alice", "access-alice", later());
+    h.live.sign_in(&alice);
     h.app.set_antigravity_storage(Storage::ItemFirst);
+    // As while the user answers an unlock prompt.
     h.live.read_delay_ms.store(
         storage::ITEM_LIMIT.as_millis() as u64 + 100,
         std::sync::atomic::Ordering::Relaxed,
     );
     let path = h.app.antigravity_token_file();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let file = login_of("bob", "access-bob", later());
-    fs::write(&path, file.to_string()).unwrap();
+    fs::write(&path, login_of("bob", "access-bob", later()).to_string()).unwrap();
     h.app.import_current(Pool::Antigravity).await.unwrap();
-    assert!(matches!(
-        h.app.antigravity_storage().await,
-        Storage::File(_)
-    ));
-    h.app.import_current(Pool::Antigravity).await.unwrap();
-    assert_eq!(*h.live.reads.lock().unwrap(), 1);
-    assert_eq!(h.app.antigravity_load().unwrap().accounts[0].document, file);
+    assert_eq!(
+        h.app.antigravity_load().unwrap().accounts[0].document,
+        alice
+    );
+    assert_eq!(h.app.antigravity_storage().await, Storage::ItemFirst);
+    assert!(!path
+        .with_file_name("cache/antigravity-keyring-unavailable")
+        .exists());
 }
 
 #[tokio::test]
@@ -1169,36 +1171,63 @@ async fn on_linux_agy_takes_the_item_first_and_its_file_only_without_one() {
 }
 
 #[tokio::test]
-async fn on_linux_an_item_that_does_not_answer_in_time_gives_way_to_the_file() {
+async fn on_linux_an_item_unreadable_in_the_background_keeps_the_current_login() {
     let h = harness(true).await;
     h.app.set_antigravity_storage(Storage::ItemFirst);
     let id = alice_and_bob(&h).await;
     h.live
         .sign_in_as(&login_of("alice", "access-alice", later()), false);
+    assert_eq!(current(&h).await, [id("alice")]);
     let path = h.app.antigravity_token_file();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, login_of("bob", "bob-in-file", later()).to_string()).unwrap();
+    let marker = path.with_file_name("cache/antigravity-keyring-unavailable");
+    // Locked or failing: the file's Bob is not taken for the login agy uses.
+    h.live
+        .read_failed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(current(&h).await, [id("alice")]);
+    h.live
+        .read_failed
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    // Not answering in time: the same, and agy's marker is not written.
     let limit = storage::ITEM_LIMIT.as_millis() as u64;
     h.live
         .read_delay_ms
         .store(limit + 100, std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(current(&h).await, [id("bob")]);
-    // Even a responsive keyring is skipped until the marker expires.
+    assert_eq!(current(&h).await, [id("alice")]);
+    assert!(!marker.exists());
+    assert_eq!(h.app.antigravity_storage().await, Storage::ItemFirst);
+    // Background reads then leave the item alone for a while.
     h.live
         .read_delay_ms
-        .store(limit / 4, std::sync::atomic::Ordering::Relaxed);
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    let reads = *h.live.reads.lock().unwrap();
+    assert_eq!(current(&h).await, [id("alice")]);
+    assert_eq!(*h.live.reads.lock().unwrap(), reads);
+    tokio::time::sleep(storage::ITEM_QUIET).await;
+    h.live
+        .sign_in_as(&login_of("bob", "bob-in-item", later()), false);
+    assert_eq!(current(&h).await, [id("bob")]);
+
+    // agy's own marker keeps agy, and so the pool, on the file.
+    h.live
+        .sign_in_as(&login_of("alice", "access-alice", later()), false);
+    storage::remember_timeout(&h.app.antigravity_settings_path());
+    assert!(matches!(
+        h.app.antigravity_storage().await,
+        Storage::File(_)
+    ));
     assert_eq!(current(&h).await, [id("bob")]);
     h.app
         .switch_account(Pool::Antigravity, &id("alice"))
         .await
         .unwrap();
-    assert_eq!(h.live.writes(), 0);
     assert_eq!(
         pool_login::antigravity::refresh_token(&token_file(&h.app).unwrap().value).as_deref(),
         Some("refresh-alice")
     );
     fs::write(&path, login_of("bob", "bob-in-file", later()).to_string()).unwrap();
-    let marker = path.with_file_name("cache/antigravity-keyring-unavailable");
     fs::File::options()
         .write(true)
         .open(marker)
@@ -1901,16 +1930,26 @@ async fn renewal_leaves_an_independent_file_or_item_alone() {
         h.live
             .read_failed
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        fs::write(&path, stored_document(&h.app, &id).to_string()).unwrap();
+        let file = stored_document(&h.app, &id);
+        fs::write(&path, file.to_string()).unwrap();
         h.fake
             .rotates
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        h.app.renew_now(Pool::Antigravity, &id).await.unwrap();
+        let renewed = h.app.renew_now(Pool::Antigravity, &id).await;
         assert_eq!(h.live.document().value, bob);
-        assert_eq!(
-            token_file(&h.app).unwrap().value["token"]["refresh_token"],
-            "rotated-refresh-alice"
-        );
+        if storage == Storage::Later {
+            // Windows follows the later login, the file's here.
+            renewed.unwrap();
+            assert_eq!(
+                token_file(&h.app).unwrap().value["token"]["refresh_token"],
+                "rotated-refresh-alice"
+            );
+        } else {
+            // Where the item comes first, an unreadable one leaves the login
+            // agy uses unknown: the account the file holds is not renewed.
+            assert!(renewed.is_err(), "{storage:?}");
+            assert_eq!(token_file(&h.app).unwrap().value, file);
+        }
     }
 }
 

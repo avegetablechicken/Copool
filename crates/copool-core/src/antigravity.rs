@@ -68,6 +68,9 @@ pub(crate) struct State {
     /// The startup file of the user's shell that a provider's card has load
     /// the `.env` when it does not: none for a shell Copool cannot write.
     shell_rc: std::sync::RwLock<Option<PathBuf>>,
+    /// Until when background reads leave the item alone, after one it did
+    /// not answer in time (`storage::ITEM_QUIET`).
+    item_quiet_until: std::sync::Mutex<Option<std::time::Instant>>,
     pub(crate) logins: crate::login_store::Locks,
 }
 impl Default for State {
@@ -110,6 +113,7 @@ impl Default for State {
             shell_rc: std::sync::RwLock::new(sub2api::BRIDGE.shell_rc()),
             #[cfg(test)]
             shell_rc: Default::default(),
+            item_quiet_until: Default::default(),
             logins: Default::default(),
         }
     }
@@ -497,12 +501,23 @@ impl Application {
     }
     /// Antigravity's login, from where agy takes it (`storage`): none when
     /// absent; an error when it cannot be read or is no login.
+    /// Where the item comes first, the file is taken when the item holds no
+    /// login agy could use, as agy does; when the item cannot be read in the
+    /// background (locked, not answering, failing), which login agy would
+    /// take is not known, so none is followed: the item may well hold
+    /// another login than the file.
     async fn antigravity_read_live(&self, access: KeychainAccess) -> Result<Option<Document>> {
         let storage = self.antigravity_storage().await;
         let item = self.antigravity_read_item(storage, access).await;
         if storage != Storage::Later {
-            if matches!(item, Ok(Some(_))) {
-                return item;
+            match &item {
+                Ok(Some(_)) => return item,
+                Err(error)
+                    if access == KeychainAccess::Background && error != CREDENTIALS_INVALID =>
+                {
+                    return item
+                }
+                _ => {}
             }
             return match self.antigravity_token_file_login()? {
                 Some(file) => Ok(Some(file)),
@@ -524,6 +539,11 @@ impl Application {
             (item, None) => item,
         }
     }
+    /// The item, where agy reads it. A background read on Linux gives up
+    /// after agy's five seconds and then leaves the item alone for a while
+    /// (`storage::ITEM_QUIET`), so rounds do not each wait on it; an explicit
+    /// action waits for it, unlock prompt and all. Neither records agy's
+    /// keyring timeout: that changes where agy itself keeps its login.
     async fn antigravity_read_item(
         &self,
         storage: Storage,
@@ -533,19 +553,31 @@ impl Application {
             // The item is not asked: agy does not use it here.
             return Ok(None);
         }
+        let quiet = &self.antigravity.item_quiet_until;
+        let limited = storage == Storage::ItemFirst && access == KeychainAccess::Background;
+        if limited
+            && quiet
+                .lock()
+                .unwrap()
+                .is_some_and(|until| std::time::Instant::now() < until)
+        {
+            return Err(format!("{} did not answer in time lately", login::ITEM));
+        }
         let live = self.antigravity_live();
         let read = live.read(access);
-        let read = if storage == Storage::ItemFirst {
-            // agy takes its file when the item does not answer in time.
+        let read = if limited {
             tokio::time::timeout(storage::ITEM_LIMIT, read)
                 .await
                 .unwrap_or_else(|_| {
-                    storage::remember_timeout(&self.antigravity_settings_path());
+                    *quiet.lock().unwrap() = Some(std::time::Instant::now() + storage::ITEM_QUIET);
                     Err(format!("{} did not answer in time", login::ITEM))
                 })
         } else {
             read.await
         };
+        if read.is_ok() {
+            *quiet.lock().unwrap() = None;
+        }
         match read {
             Ok(None) => Ok(None),
             Ok(Some(bytes)) => pool_login::antigravity::decode(&bytes)

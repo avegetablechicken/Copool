@@ -40,6 +40,14 @@ pub(crate) const ITEM_LIMIT: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(5)
 };
+/// How long Copool leaves the item alone in the background after it did not
+/// answer there in time (shortened for tests). agy's own marker is agy's to
+/// write: Copool only reads it.
+pub(crate) const ITEM_QUIET: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(5 * 60)
+};
 /// How long a recorded keyring timeout keeps agy on its file.
 const MARKER_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const FORCE_FILE: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
@@ -78,11 +86,11 @@ impl Storage {
     }
 }
 
+#[cfg(test)]
 pub(super) fn remember_timeout(settings: &Path) {
-    // agy uses the modification time and ignores the marker's contents.
-    if let Err(error) = crate::persistence::write_json(&settings.with_file_name(MARKER), &true) {
-        log::warn!("Could not record agy's keyring timeout: {error}");
-    }
+    // As agy leaves it: agy uses the modification time and ignores the
+    // marker's contents.
+    crate::persistence::write_json(&settings.with_file_name(MARKER), &true).unwrap();
 }
 
 /// What agy's decision reads of its environment; tests use a fake.
