@@ -63,8 +63,52 @@ test("Balance expiry tooltips handle Codex, unknown dates, and stale credits", (
     credits: {expiries: [400, 200, 200, 99]}}, 100);
   assert.deepEqual(details.resetDates, [{at: 300, count: 2}, {at: null, count: 1}]);
   assert.deepEqual(details.creditDates, [200, 400]);
+  assert.deepEqual(details.creditGrants, []);
   assert.deepEqual(P.balanceTooltips(undefined, 100).creditDates, []);
+  assert.deepEqual(P.balanceTooltips(undefined, 100).creditGrants, []);
   assert.deepEqual(P.balanceTooltips({resetGrants: [grant("fable", 1, 100)]}, 100).types, []);
+});
+
+test("Credit grants group matching expiries by unit, drop spent/expired, and sort earliest first", () => {
+  const details = P.balanceTooltips({
+    credits: {
+      balance: "260.9493799584",
+      grants: [
+        { amount: "253", expiresAt: 500 },
+        { amount: "7.9493799584", expiresAt: 300 },
+        { amount: "2.05", expiresAt: 300 },
+        { amount: "0", expiresAt: 400 },
+        { amount: "50", expiresAt: 100 },
+        { amount: "10", expiresAt: null },
+        { amount: "0.004", expiresAt: 600 },
+      ],
+    },
+  }, 100);
+  assert.deepEqual(details.creditGrants, [
+    { amount: "10", at: 300 },
+    { amount: "253", at: 500 },
+    { amount: "<0.01", at: 600 },
+    { amount: "10", at: null },
+  ]);
+  assert.deepEqual(details.creditDates, [300, 500, 600]);
+
+  // Generic currency/unit amounts merge only when prefix and suffix match.
+  const currencies = P.balanceTooltips({
+    credits: {
+      balance: "$15.00",
+      grants: [
+        { amount: "$4.12", expiresAt: 300 },
+        { amount: "$5.88", expiresAt: 300 },
+        { amount: "€5.00", expiresAt: 300 },
+        { amount: "$0.001", expiresAt: 400 },
+      ],
+    },
+  }, 100);
+  assert.deepEqual(currencies.creditGrants, [
+    { amount: "$10.00", at: 300 },
+    { amount: "€5.00", at: 300 },
+    { amount: "<$0.01", at: 400 },
+  ]);
 });
 
 test("Credits and resets keep expiry tooltips while the notice opens a popover", () => {

@@ -101,6 +101,7 @@ fn sub2api_credits(value: &Value) -> Option<CreditSnapshot> {
         let minimum = minimum.max(0.0).round() as i64;
         CreditSnapshot {
             expiries: Vec::new(),
+            grants: Vec::new(),
             has_credits: balance > 0 && balance >= minimum,
             unlimited: false,
             balance: Some(balance.to_string()),

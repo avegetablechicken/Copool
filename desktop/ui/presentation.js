@@ -711,6 +711,41 @@
       fable: grants.some((g) => g.kind === "fable"),
     };
   }
+  /// Parses a credit amount (e.g. "253", "7.9493799584", "$12.50", "100 pts")
+  /// into its optional unit prefix/suffix and finite numeric value.
+  function parseCreditAmount(raw) {
+    const text = clean(typeof raw === "number" ? String(raw) : raw);
+    if (!text) return null;
+    const match =
+      /^([^0-9+\-.]*?)([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)([^0-9]*)$/.exec(text);
+    if (!match) return { text, numeric: null, prefix: "", suffix: "", decimals: 0 };
+    const numeric = Number(match[2]);
+    if (!Number.isFinite(numeric)) return null;
+    const mantissa = match[2].split(/[eE]/)[0];
+    const dot = mantissa.indexOf(".");
+    return {
+      text,
+      numeric,
+      prefix: match[1],
+      suffix: match[3],
+      decimals: dot >= 0 ? mantissa.length - dot - 1 : 0,
+    };
+  }
+  function formatCreditAmount(parsed) {
+    if (parsed.numeric === null) return parsed.text;
+    const { numeric, prefix, suffix, decimals } = parsed;
+    const hasUnit = Boolean(prefix || suffix);
+    const tiny = () => (prefix ? `<${prefix}0.01${suffix}` : `<0.01${suffix}`);
+    if (hasUnit && decimals > 0) {
+      const formatted = numeric.toFixed(Math.min(decimals, 2));
+      return Number(formatted) === 0 && numeric > 0
+        ? tiny()
+        : `${prefix}${formatted}${suffix}`;
+    }
+    const rounded = Number(numeric.toFixed(2));
+    if (rounded === 0 && numeric > 0) return tiny();
+    return `${prefix}${rounded}${suffix}`;
+  }
   function balanceTooltips(usage, now = Date.now() / 1000) {
     const inventory = resetInventory(usage, now);
     const types = new Map();
@@ -734,12 +769,45 @@
       for (const at of dates) addDate(at);
       if (dates.length < inventory.count) addDate(null, inventory.count - dates.length);
     }
+    const groupedCredits = new Map();
+    const rawCreditGrants = [];
+    for (const grant of usage?.credits?.grants ?? []) {
+      const parsed = parseCreditAmount(grant?.amount);
+      if (!parsed || (parsed.numeric !== null && parsed.numeric <= 0)) continue;
+      const at = normalizeDate(grant?.expiresAt);
+      if (at !== null && at <= now) continue;
+      if (parsed.numeric === null) {
+        rawCreditGrants.push({ amount: parsed.text, at });
+        continue;
+      }
+      const key = `${at ?? ""}\0${parsed.prefix}\0${parsed.suffix}`;
+      const existing = groupedCredits.get(key);
+      if (existing) {
+        existing.numeric += parsed.numeric;
+        existing.decimals = Math.max(existing.decimals, parsed.decimals);
+      } else {
+        groupedCredits.set(key, { ...parsed, at });
+      }
+    }
+    const creditGrants = [
+      ...[...groupedCredits.values()].map((entry) => ({
+        amount: formatCreditAmount(entry),
+        at: entry.at,
+      })),
+      ...rawCreditGrants,
+    ].sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
+    const creditDates = [
+      ...new Set([
+        ...(usage?.credits?.expiries ?? []).filter((at) => Number.isFinite(at) && at > now),
+        ...creditGrants.map((grant) => grant.at).filter((at) => at !== null),
+      ]),
+    ].sort((a, b) => a - b);
     return {
       types: [...types.values()].sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity)),
       resetDates: [...resetDates].map(([at, count]) => ({ at, count }))
         .sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity)),
-      creditDates: [...new Set((usage?.credits?.expiries ?? [])
-        .filter((at) => Number.isFinite(at) && at > now))].sort((a, b) => a - b),
+      creditDates,
+      creditGrants,
     };
   }
   function cardsEqual(a, b) {

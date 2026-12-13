@@ -530,3 +530,264 @@ async fn malformed_usage_json_keeps_previous_quota_and_recovers() {
     assert!(card.usage_error.is_none());
     assert_eq!(card.usage.unwrap().five_hour.unwrap().used_percent, 25.0);
 }
+
+#[tokio::test]
+async fn codex_credit_grants_fetch_per_amount_expiries_and_drop_spent_or_expired() {
+    use crate::models::{CreditGrant, CreditSnapshot};
+    use crate::usage::{
+        apply_credit_balance, needs_credit_balance_details, parse_payload, remaining_balance_url,
+    };
+    use serde_json::json;
+
+    // URL derivation matches every usage endpoint layout and rejects invalid account IDs.
+    assert_eq!(
+        remaining_balance_url("https://chatgpt.com/backend-api/wham/usage", "acct-1").as_deref(),
+        Some("https://chatgpt.com/backend-api/accounts/acct-1/remaining_balance")
+    );
+    assert_eq!(
+        remaining_balance_url("https://proxy.example/wham/usage", "acct_2.a").as_deref(),
+        Some("https://proxy.example/accounts/acct_2.a/remaining_balance")
+    );
+    assert_eq!(
+        remaining_balance_url("https://chatgpt.com/api/codex/usage", "acct-1").as_deref(),
+        Some("https://chatgpt.com/backend-api/accounts/acct-1/remaining_balance")
+    );
+    assert_eq!(
+        remaining_balance_url("http://127.0.0.1:9999/usage", "acct-1").as_deref(),
+        Some("http://127.0.0.1:9999/accounts/acct-1/remaining_balance")
+    );
+    for bad in ["", "   ", ".", "..", "a/b", "a?b", "a#b", "../etc"] {
+        assert_eq!(
+            remaining_balance_url("https://chatgpt.com/backend-api/wham/usage", bad),
+            None,
+            "rejected {bad:?}"
+        );
+    }
+
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    let server = serve(move |r| {
+        seen.lock().unwrap().push(r.path.clone());
+        assert_eq!(r.headers["authorization"], "Bearer test-token");
+        assert_eq!(r.headers["accept"], "application/json");
+        if r.path == "/backend-api/wham/usage" {
+            (
+                StatusCode::OK,
+                json!({
+                    "plan_type": "pro",
+                    "credits": {
+                        "has_credits": true,
+                        "unlimited": false,
+                        "balance": "260.9493799584"
+                    }
+                })
+                .to_string(),
+            )
+        } else if r.path == "/backend-api/accounts/acct-42/remaining_balance" {
+            assert_eq!(r.headers["chatgpt-account-id"], "acct-42");
+            assert_eq!(r.headers["user-agent"], "codex-tools-swift/0.1");
+            (
+                StatusCode::OK,
+                json!({
+                    "balance": "260.9493799584",
+                    "expiring_balance_details": [
+                        {
+                            "amount_granted": "253",
+                            "amount_remaining": "253",
+                            "expiry_date": "2099-09-14T13:24:30.491108Z",
+                            "grant_type": "auto_recharge_credit"
+                        },
+                        {
+                            "amount_granted": "252",
+                            "amount_remaining": "7.9493799584",
+                            "expiry_date": "2099-09-14T13:03:10.148959Z",
+                            "grant_type": "auto_recharge_credit"
+                        },
+                        {
+                            "amount_granted": "100",
+                            "amount_remaining": "0",
+                            "expiry_date": "2099-10-01T00:00:00Z"
+                        },
+                        {
+                            "amount_granted": "100",
+                            "amount_remaining": "50",
+                            "expiry_date": "2020-01-01T00:00:00Z"
+                        },
+                        {
+                            "amount_granted": "10",
+                            "amount_remaining": 10,
+                            "expiry_date": null
+                        }
+                    ]
+                })
+                .to_string(),
+            )
+        } else {
+            (StatusCode::NOT_FOUND, "{}".into())
+        }
+    })
+    .await;
+
+    let usage = fetch_usage_from_urls(
+        &background_client("").unwrap(),
+        &[format!("{}/backend-api/wham/usage", server.base)],
+        "test-token",
+        "acct-42",
+    )
+    .await
+    .unwrap();
+    let credits = usage.credits.as_ref().unwrap();
+    let t1 = chrono::DateTime::parse_from_rfc3339("2099-09-14T13:03:10.148959Z")
+        .unwrap()
+        .timestamp();
+    let t2 = chrono::DateTime::parse_from_rfc3339("2099-09-14T13:24:30.491108Z")
+        .unwrap()
+        .timestamp();
+    assert_eq!(credits.balance.as_deref(), Some("260.9493799584"));
+    assert_eq!(credits.expiries, vec![t1, t2]);
+    assert_eq!(
+        credits.grants,
+        vec![
+            CreditGrant {
+                amount: "7.9493799584".into(),
+                expires_at: Some(t1),
+            },
+            CreditGrant {
+                amount: "253".into(),
+                expires_at: Some(t2),
+            },
+            CreditGrant {
+                amount: "10".into(),
+                expires_at: None,
+            },
+        ]
+    );
+    assert_eq!(
+        *requests.lock().unwrap(),
+        vec![
+            "/backend-api/wham/usage",
+            "/backend-api/wham/rate-limit-reset-credits",
+            "/backend-api/accounts/acct-42/remaining_balance",
+        ]
+    );
+
+    // JSON round-trip preserves camelCase grants and older snapshots decode without them.
+    let encoded = serde_json::to_value(&usage).unwrap();
+    assert_eq!(encoded["credits"]["grants"][0]["amount"], "7.9493799584");
+    assert_eq!(encoded["credits"]["grants"][0]["expiresAt"], t1);
+    assert!(encoded["credits"]["grants"][2].get("expiresAt").is_none());
+    let decoded: crate::models::UsageSnapshot = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded.credits.unwrap().grants, credits.grants);
+    let legacy: CreditSnapshot =
+        serde_json::from_value(json!({"hasCredits": true, "unlimited": false, "balance": "5"}))
+            .unwrap();
+    assert!(legacy.grants.is_empty());
+
+    // Workspace balance fallback (balance omitted in /wham/usage) and payload account_id fallback.
+    let ws_server = serve(move |r| {
+        if r.path == "/backend-api/wham/usage" {
+            (
+                StatusCode::OK,
+                json!({
+                    "account_id": "ws-99",
+                    "plan_type": "team",
+                    "credits": {"has_credits": true, "unlimited": false, "balance": null}
+                })
+                .to_string(),
+            )
+        } else if r.path == "/backend-api/accounts/ws-99/remaining_balance" {
+            assert_eq!(r.headers["chatgpt-account-id"], "ws-99");
+            (
+                StatusCode::OK,
+                json!({
+                    "balance": "500",
+                    "expiring_balance_details": [
+                        {"amount_remaining": "500", "expiry_date": 4_100_000_000_000_i64}
+                    ]
+                })
+                .to_string(),
+            )
+        } else {
+            (StatusCode::NOT_FOUND, "{}".into())
+        }
+    })
+    .await;
+    let ws_usage = fetch_usage_from_urls(
+        &background_client("").unwrap(),
+        &[format!("{}/backend-api/wham/usage", ws_server.base)],
+        "test-token",
+        "",
+    )
+    .await
+    .unwrap();
+    let ws_credits = ws_usage.credits.unwrap();
+    assert_eq!(ws_credits.balance.as_deref(), Some("500"));
+    assert_eq!(ws_credits.expiries, vec![4_100_000_000]);
+    assert_eq!(
+        ws_credits.grants,
+        vec![CreditGrant {
+            amount: "500".into(),
+            expires_at: Some(4_100_000_000),
+        }]
+    );
+
+    // Zero, unlimited, or absent credits skip remaining_balance; non-2xx or bad JSON is non-fatal.
+    for payload in [
+        json!({"plan_type": "plus"}),
+        json!({"plan_type": "plus", "credits": {"has_credits": false, "unlimited": false, "balance": "0"}}),
+        json!({"plan_type": "pro", "credits": {"has_credits": true, "unlimited": true, "balance": "999"}}),
+    ] {
+        assert!(!needs_credit_balance_details(
+            &parse_payload(payload, 100).unwrap()
+        ));
+    }
+    let mut snapshot = parse_payload(
+        json!({"plan_type": "plus", "credits": {"has_credits": true, "unlimited": false, "balance": "20"}}),
+        100,
+    )
+    .unwrap();
+    apply_credit_balance(&mut snapshot, &json!("not-an-object"), 100);
+    assert!(snapshot.credits.as_ref().unwrap().grants.is_empty());
+
+    // Generic CreditSnapshot::set_grants works for any pool's currency/unit labels and deduplicates expiries.
+    let mut generic = CreditSnapshot {
+        expiries: Vec::new(),
+        grants: Vec::new(),
+        has_credits: true,
+        unlimited: false,
+        balance: Some("$20.00".into()),
+        used_dollars: None,
+    };
+    generic.set_grants(vec![
+        CreditGrant {
+            amount: "$15.00".into(),
+            expires_at: None,
+        },
+        CreditGrant {
+            amount: "$3.00".into(),
+            expires_at: Some(2000),
+        },
+        CreditGrant {
+            amount: "$2.00".into(),
+            expires_at: Some(2000),
+        },
+    ]);
+    assert_eq!(generic.expiries, vec![2000]);
+    assert_eq!(
+        generic.grants,
+        vec![
+            CreditGrant {
+                amount: "$2.00".into(),
+                expires_at: Some(2000),
+            },
+            CreditGrant {
+                amount: "$3.00".into(),
+                expires_at: Some(2000),
+            },
+            CreditGrant {
+                amount: "$15.00".into(),
+                expires_at: None,
+            },
+        ]
+    );
+}

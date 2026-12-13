@@ -348,16 +348,28 @@
         : item(P.displayPercent(account.usage?.oneWeek, mode), "1w"),
     ];
   }
+  /// Per-grant credit expiry lines when available, else date-only lines.
+  function creditExpiryLines(dates, expiry) {
+    if (dates.creditGrants.length)
+      return dates.creditGrants.map(({ amount, at }) => `${amount} · ${expiry(at)}`);
+    return dates.creditDates.map(expiry);
+  }
   /// Claude credits follow the usage display mode. The other reading goes in the tooltip.
   /// Without a cap only spending is known, even in remaining mode.
-  function claudeCredits(credits, { mode, tr }) {
+  function claudeCredits(credits, { mode, tr }, expiryLines = []) {
     const { usedDollars: used, balance } = credits ?? {};
     const label = (value, title = null) => ({ text: tr("accounts.card.credits_format", value), title });
     if (!Number.isFinite(used)) return label("--");
     const spent = tr("accounts.window.used_format", `$${used.toFixed(2)}`);
-    if (balance == null) return label(spent);
+    const withExpiries = (first) => {
+      const lines = [first, ...expiryLines].filter(Boolean);
+      return lines.length ? lines.join("\n") : null;
+    };
+    if (balance == null) return label(spent, withExpiries(null));
     const left = tr("accounts.window.remaining_format", balance);
-    return mode === "remaining" ? label(left, spent) : label(spent, left);
+    return mode === "remaining"
+      ? label(left, withExpiries(spent))
+      : label(spent, withExpiries(left));
   }
 
   /// The footer's credits and, where the pool banks them, resets, each with
@@ -372,14 +384,15 @@
     const expiry = (at) => at == null
       ? tr("accounts.card.expiry_unknown")
       : tr("accounts.card.reset_expires_format", P.formatReset(at, ctx.locale));
+    const creditLines = creditExpiryLines(dates, expiry);
     // A balance of nothing (none, or zero) has no expiry to tell.
     const value = String(credits ?? "").trim();
     const hasCredits = value !== "" && value !== "--" && (!/\d/.test(value) || /[1-9]/.test(value));
     const footer = {
-      credits: ctx.pool === "claude" ? claudeCredits(usage?.credits, ctx) : {
+      credits: ctx.pool === "claude" ? claudeCredits(usage?.credits, ctx, creditLines) : {
         text: tr("accounts.card.credits_format", credits === "unlimited" ? tr("accounts.card.unlimited") : credits),
         title: hasCredits
-          ? (dates.creditDates.length ? dates.creditDates.map(expiry).join("\n") : expiry(null))
+          ? (creditLines.length ? creditLines.join("\n") : expiry(null))
           : null,
       },
       resets: null,

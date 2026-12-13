@@ -1,5 +1,7 @@
 # Rust 跨平台版本
 
+2026-12-13（通用按批次额度有效期与 Codex Credits 有效期）：在共享 `CreditSnapshot` 中新增通用的 `grants: Vec<CreditGrant>`（每项含剩余额度文本 `amount` 与可选到期时间戳 `expiresAt`），经 `CreditSnapshot::set_grants` 按最早到期优先（无到期日排后）稳定排序并同步去重维护 `expiries`，兼容旧缓存和仅返回日期列表的快照。前端 `presentation.js` 的 `balanceTooltips` 通用过滤已耗尽／已过期批次、按到期时刻与单位前缀／后缀合并求和、保留小数并格式化极小余量；`card-view.js` 对所有池统一将每个批次渲染为“额度 · 过期时间”（无批次时回退原有日期提示或未知提示）。Codex 在 `/wham/usage` 返回有限正余额（或工作区省略余额的 `has_credits`）时，非致命请求 `/accounts/{account_id}/remaining_balance` 解析 `expiring_balance_details`（同时补全缺失的工作区 `balance`），直连、远端 daemon 与 CLIProxyAPI 共用。macOS 上 `python3 scripts/test_rust.py --offline` 全量通过：核心 852 项通过、2 项忽略，desktop 9 项通过，前端 281 项在原始文件和 CRLF 临时副本上均通过，`cargo fmt --check`、UI 语法及独立 `proxyd` 检查通过。限制：仅以本地模拟服务验证，未连真实 ChatGPT 接口；本机缺少 Linux musl 交叉编译工具链，尚未重建 `resources/proxyd-prebuilt-archives`（需在具备 `cargo-zigbuild`/`zig` 或 `cross` 的环境运行 `scripts/build_proxyd_prebuilt.sh`）；未在 Windows/Linux 实机或桌面打包应用中验收。
+
 2026-12-13（Claude 额度）：卡片保留“额度 / Credits”名称，按 OpenQuota 的规则读取 Claude 返回的 `extra_usage`。`usage.credits.usedDollars` 保存已用金额。有正数月度上限时，`usage.credits.balance` 保存扣除支出后的剩余额度，最低为零。卡片按显示偏好展示已用或剩余金额，悬停显示另一项。没有正数上限时只显示正数支出。未启用（含 `out_of_credits`）、缺少有效读数或没有上限且支出为零时显示“--”。不再请求预付余额，旧缓存中的余额不会当作支出，刷新后更新。重置券次数仍独立显示。
 
 直连账号、CLIProxyAPI 和远端 daemon 查询 `/api/oauth/usage?cedar_ember=1`，与 Sub2api 共用解析器。已重建并校验 Linux x86_64 和 aarch64 两份归档。macOS 上用临时账号和模拟服务验证，前端 277 项在原始文件和 CRLF 副本上均通过。未用真实登录查询，未在 Windows 或 Linux 上实测。

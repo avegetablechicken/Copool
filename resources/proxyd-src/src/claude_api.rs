@@ -204,6 +204,7 @@ fn credits(extra: &Value) -> Option<CreditSnapshot> {
     }
     Some(CreditSnapshot {
         expiries: Vec::new(),
+        grants: Vec::new(),
         has_credits: remaining.is_some_and(|amount| amount > 0.0),
         unlimited: false,
         balance: remaining.map(|amount| format!("${amount:.2}")),

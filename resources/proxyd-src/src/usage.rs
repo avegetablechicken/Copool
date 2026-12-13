@@ -1,9 +1,7 @@
 use serde::Deserialize;
 use std::error::Error as StdError;
 
-use crate::models::CreditSnapshot;
-use crate::models::UsageSnapshot;
-use crate::models::UsageWindow;
+use crate::models::{CreditGrant, CreditSnapshot, UsageSnapshot, UsageWindow};
 use crate::utils::now_unix_seconds;
 
 const DEFAULT_CHATGPT_BASE_URL: &str = "https://chatgpt.com";
@@ -16,6 +14,7 @@ const BACKEND_API_PREFIX: &str = "/backend-api";
 
 #[derive(Debug, Deserialize)]
 struct UsageApiResponse {
+    account_id: Option<String>,
     rate_limit_reset_credits: Option<serde_json::Value>,
     plan_type: Option<String>,
     rate_limit: Option<RateLimitDetails>,
@@ -42,7 +41,7 @@ pub(crate) struct UsageWindowRaw {
 struct CreditDetails {
     has_credits: bool,
     unlimited: bool,
-    balance: Option<String>,
+    balance: Option<serde_json::Value>,
 }
 
 /// Usage under the resolved ChatGPT origin (`chatgpt_base_origin`).
@@ -89,6 +88,7 @@ pub(crate) async fn fetch_usage_from_urls(
             |value| serde_json::from_value::<UsageApiResponse>(value).map_err(|e| e.to_string()),
         )
         .await?;
+    let payload_account_id = result.value.account_id.clone();
     let snapshot = map_usage_payload(result.value);
     let confirm = || async {
         let response = client
@@ -123,6 +123,36 @@ pub(crate) async fn fetch_usage_from_urls(
             if response.status().is_success() {
                 if let Ok(value) = response.json::<serde_json::Value>().await {
                     apply_reset_credits(&mut snapshot, &value);
+                }
+            }
+        }
+    }
+    let resolved_account_id = (!account_id.trim().is_empty())
+        .then_some(account_id.trim())
+        .or_else(|| {
+            payload_account_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+        });
+    if needs_credit_balance_details(&snapshot) {
+        if let Some((balance_url, header_account_id)) = resolved_account_id
+            .and_then(|id| remaining_balance_url(&result.endpoint, id).map(|url| (url, id)))
+        {
+            if let Ok(response) = client
+                .get(balance_url)
+                .bearer_auth(access_token)
+                .header("ChatGPT-Account-Id", header_account_id)
+                .header("Accept", "application/json")
+                .header("User-Agent", "codex-tools-swift/0.1")
+                .send()
+                .await
+            {
+                if response.status().is_success() {
+                    if let Ok(value) = response.json::<serde_json::Value>().await {
+                        let fetched_at = snapshot.fetched_at;
+                        apply_credit_balance(&mut snapshot, &value, fetched_at);
+                    }
                 }
             }
         }
@@ -207,6 +237,107 @@ pub(crate) fn apply_reset_credits(snapshot: &mut UsageSnapshot, value: &serde_js
         snapshot.remaining_reset_count = Some(count);
         snapshot.reset_expiries = reset_expiries(value);
     }
+}
+
+const MAX_CREDIT_GRANTS: usize = 128;
+
+fn valid_account_path_segment(account_id: &str) -> Option<&str> {
+    let trimmed = account_id.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed == "." || trimmed == ".." {
+        return None;
+    }
+    trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        .then_some(trimmed)
+}
+
+/// Where the account's per-grant credit balance and expiry details live for a
+/// usage endpoint (`/accounts/{account_id}/remaining_balance`).
+pub(crate) fn remaining_balance_url(endpoint: &str, account_id: &str) -> Option<String> {
+    let account_id = valid_account_path_segment(account_id)?;
+    if let Some(origin) = endpoint.strip_suffix(CODEX_USAGE_PATH) {
+        Some(format!(
+            "{origin}{BACKEND_API_PREFIX}/accounts/{account_id}/remaining_balance"
+        ))
+    } else if let Some(base) = endpoint.strip_suffix(WHAM_USAGE_PATH) {
+        Some(format!("{base}/accounts/{account_id}/remaining_balance"))
+    } else {
+        endpoint
+            .rsplit_once('/')
+            .map(|(base, _)| format!("{base}/accounts/{account_id}/remaining_balance"))
+    }
+}
+
+/// Whether the usage snapshot has a finite credit balance worth querying for
+/// per-grant expiry details (or a workspace credit pool whose balance was omitted).
+pub(crate) fn needs_credit_balance_details(snapshot: &UsageSnapshot) -> bool {
+    let Some(credits) = snapshot.credits.as_ref() else {
+        return false;
+    };
+    if credits.unlimited {
+        return false;
+    }
+    match credits.balance.as_deref().and_then(parse_credit_amount) {
+        Some(amount) => amount > 0.0,
+        None => credits.has_credits,
+    }
+}
+
+/// Applies per-grant credit expiry details (and fills an omitted balance) from
+/// `/accounts/{account_id}/remaining_balance`. Non-fatal on missing or malformed fields.
+pub(crate) fn apply_credit_balance(
+    snapshot: &mut UsageSnapshot,
+    value: &serde_json::Value,
+    now: i64,
+) {
+    let Some(object) = value.as_object() else {
+        return;
+    };
+    let Some(credits) = snapshot.credits.as_mut() else {
+        return;
+    };
+    if credits.balance.is_none() {
+        if let Some((text, amount)) = object
+            .get("balance")
+            .and_then(credit_amount_from_value)
+            .filter(|(_, amount)| *amount >= 0.0)
+        {
+            credits.balance = Some(text);
+            if amount > 0.0 {
+                credits.has_credits = true;
+            }
+        }
+    }
+    let Some(details) = object
+        .get("expiring_balance_details")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return;
+    };
+    let mut grants = Vec::new();
+    for item in details.iter().take(MAX_CREDIT_GRANTS) {
+        let Some(entry) = item.as_object() else {
+            continue;
+        };
+        let Some((amount, _)) = entry
+            .get("amount_remaining")
+            .or_else(|| entry.get("remaining"))
+            .and_then(credit_amount_from_value)
+            .filter(|(_, numeric)| *numeric > 0.0)
+        else {
+            continue;
+        };
+        let expires_at = entry
+            .get("expiry_date")
+            .or_else(|| entry.get("expires_at"))
+            .and_then(parse_expiry_timestamp);
+        if expires_at.is_some_and(|at| at <= now) {
+            continue;
+        }
+        grants.push(CreditGrant { amount, expires_at });
+    }
+    credits.set_grants(grants);
 }
 
 fn window_idle_candidate(
@@ -420,11 +551,13 @@ fn map_usage_payload(payload: UsageApiResponse) -> UsageSnapshot {
         one_week,
         one_month,
         credits: payload.credits.map(|credit| CreditSnapshot {
-            // WHAM usage reports the balance without its expiry dates.
+            // WHAM usage reports the balance without its expiry dates;
+            // `/accounts/{account_id}/remaining_balance` fills in per-grant expiries.
             expiries: Vec::new(),
+            grants: Vec::new(),
             has_credits: credit.has_credits,
             unlimited: credit.unlimited,
-            balance: credit.balance,
+            balance: credit.balance.as_ref().and_then(credit_balance_text),
             used_dollars: None,
         }),
         third_party_five_hour: None,
@@ -503,6 +636,67 @@ fn reset_count(value: &serde_json::Value) -> Option<i64> {
         .as_i64()
         .or_else(|| value.as_str().and_then(|s| s.parse::<i64>().ok()))
         .filter(|value| *value >= 0)
+}
+
+fn parse_credit_amount(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed.parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
+fn credit_balance_text(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        serde_json::Value::Number(number) => number
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .map(|_| number.to_string()),
+        _ => None,
+    }
+}
+
+fn credit_amount_from_value(value: &serde_json::Value) -> Option<(String, f64)> {
+    match value {
+        serde_json::Value::String(text) => {
+            let trimmed = text.trim();
+            let parsed = parse_credit_amount(trimmed)?;
+            Some((trimmed.to_owned(), parsed))
+        }
+        serde_json::Value::Number(number) => {
+            let parsed = number.as_f64().filter(|n| n.is_finite())?;
+            Some((number.to_string(), parsed))
+        }
+        _ => None,
+    }
+}
+
+fn parse_expiry_timestamp(value: &serde_json::Value) -> Option<i64> {
+    if let Some(text) = value.as_str() {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        return chrono::DateTime::parse_from_rfc3339(trimmed)
+            .ok()
+            .map(|date| date.timestamp())
+            .filter(|ts| *ts > 0);
+    }
+    value
+        .as_f64()
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .map(|seconds| {
+            if seconds >= 100_000_000_000.0 {
+                (seconds / 1000.0) as i64
+            } else {
+                seconds as i64
+            }
+        })
+        .filter(|ts| *ts > 0)
 }
 
 /// When each available reset credit expires, earliest first, as OpenQuota

@@ -266,18 +266,51 @@ pub struct UsageWindow {
     pub reset_at: Option<i64>,
 }
 
+/// One active lot of remaining credits and when it expires, if upstream reports
+/// per-lot expiry. Shared across pools whose credits expire in separate grants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreditGrant {
+    pub amount: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreditSnapshot {
     /// Expiry dates explicitly reported for the remaining credit balance.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expiries: Vec<i64>,
+    /// Per-grant breakdown of remaining credits and their expiry dates,
+    /// earliest first (undated grants last).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<CreditGrant>,
     pub has_credits: bool,
     pub unlimited: bool,
     pub balance: Option<String>,
     /// Claude's spending. Absent on balance-only readings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_dollars: Option<f64>,
+}
+
+impl CreditSnapshot {
+    /// Stores per-grant credit expiries in deterministic order (earliest expiry
+    /// first, undated grants last) and keeps `expiries` synchronized with the
+    /// sorted unique expiry timestamps reported by those grants.
+    pub(crate) fn set_grants(&mut self, mut grants: Vec<CreditGrant>) {
+        grants.sort_by(|a, b| {
+            a.expires_at
+                .unwrap_or(i64::MAX)
+                .cmp(&b.expires_at.unwrap_or(i64::MAX))
+                .then_with(|| a.amount.cmp(&b.amount))
+        });
+        let mut expiries: Vec<i64> = grants.iter().filter_map(|grant| grant.expires_at).collect();
+        expiries.sort_unstable();
+        expiries.dedup();
+        self.expiries = expiries;
+        self.grants = grants;
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

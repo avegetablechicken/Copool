@@ -229,6 +229,71 @@ async fn codex_usage_is_asked_of_chatgpt_as_the_credential() {
 }
 
 #[tokio::test]
+async fn codex_cliproxyapi_credentials_read_per_grant_credit_expiries() {
+    let files = json!([credential(
+        "codex",
+        "bbbb",
+        json!({"id_token": {"chatgpt_account_id": "acct-9", "plan_type": "pro"}})
+    )]);
+    let upstream: Upstream = Arc::new(|request| {
+        let url = request["url"].as_str().unwrap();
+        if url.ends_with("/rate-limit-reset-credits") {
+            return (404, json!({}), json!({}));
+        }
+        if url.ends_with("/accounts/acct-9/remaining_balance") {
+            return (
+                200,
+                json!({}),
+                json!({
+                    "balance": "62500",
+                    "expiring_balance_details": [
+                        {"amount_remaining": "50000", "expiry_date": "2099-02-01T00:00:00Z"},
+                        {"amount_remaining": "12500", "expiry_date": "2099-01-15T00:00:00Z"}
+                    ]
+                }),
+            );
+        }
+        (
+            200,
+            json!({}),
+            json!({
+                "plan_type": "pro",
+                "rate_limit": {"primary_window": {
+                    "used_percent": 15, "limit_window_seconds": 18000, "reset_at": 4_000_000_000i64
+                }},
+                "credits": {"has_credits": true, "unlimited": false, "balance": "62500"}
+            }),
+        )
+    });
+    let fake = serve(files, upstream, (200, json!({"status": "ok"}))).await;
+    let accounts = connection(&fake)
+        .fetch_accounts(Pool::Codex, None, 100)
+        .await
+        .unwrap();
+    let credits = accounts[0]
+        .usage
+        .as_ref()
+        .unwrap()
+        .credits
+        .as_ref()
+        .unwrap();
+    assert_eq!(credits.balance.as_deref(), Some("62500"));
+    assert_eq!(credits.grants.len(), 2);
+    assert_eq!(credits.grants[0].amount, "12500");
+    assert_eq!(credits.grants[1].amount, "50000");
+    assert!(credits.grants[0].expires_at < credits.grants[1].expires_at);
+    assert_eq!(credits.expiries.len(), 2);
+    let relayed = fake.relayed();
+    assert_eq!(relayed.len(), 3);
+    assert_eq!(
+        relayed[2]["url"],
+        "https://chatgpt.com/backend-api/accounts/acct-9/remaining_balance"
+    );
+    assert_eq!(header(&relayed[2], "Authorization"), "Bearer $TOKEN$");
+    assert_eq!(header(&relayed[2], "ChatGPT-Account-Id"), "acct-9");
+}
+
+#[tokio::test]
 async fn an_idle_codex_plus_window_is_confirmed_and_its_placeholder_reset_dropped() {
     let files = json!([credential("codex", "aaaa", json!({}))]);
     // ChatGPT's idle Plus window: empty, resetting five hours after each

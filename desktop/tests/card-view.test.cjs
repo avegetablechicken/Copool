@@ -731,6 +731,82 @@ test("Claude keeps the Credits label for monthly usage, uncapped spend and missi
   }
 });
 
+test("Per-grant credit expiries show each amount with its expiry across all pools", () => {
+  const soon = NOW + 86400;
+  const later = soon + 86400;
+  const expires = (at) => `accounts.card.reset_expires_format ${P.formatReset(at, "en")}`;
+  const show = (credits, pool = "codex", mode = "used") =>
+    V.cardView({ id: "a", usage: { credits } }, context({ pool, mode })).footer.credits;
+
+  // Codex: different credit amounts with different expiry dates, plus undated remainder.
+  assert.deepEqual(
+    show({
+      balance: "260.9493799584",
+      expiries: [soon, later],
+      grants: [
+        { amount: "253", expiresAt: later },
+        { amount: "7.9493799584", expiresAt: soon },
+        { amount: "10", expiresAt: null },
+      ],
+    }, "codex"),
+    {
+      text: "accounts.card.credits_format 261",
+      title: [
+        `7.95 · ${expires(soon)}`,
+        `253 · ${expires(later)}`,
+        "10 · accounts.card.expiry_unknown",
+      ].join("\n"),
+    },
+  );
+
+  // Generic across Antigravity, Grok, and Claude: same grant structure works for any pool.
+  assert.equal(
+    show({
+      balance: "1000",
+      grants: [
+        { amount: "300", expiresAt: soon },
+        { amount: "700", expiresAt: later },
+      ],
+    }, "antigravity").title,
+    [`300 · ${expires(soon)}`, `700 · ${expires(later)}`].join("\n"),
+  );
+  assert.equal(
+    show({
+      balance: "$14.46",
+      grants: [
+        { amount: "$4.46", expiresAt: soon },
+        { amount: "$10.00", expiresAt: null },
+      ],
+    }, "grok").title,
+    [`$4.46 · ${expires(soon)}`, "$10.00 · accounts.card.expiry_unknown"].join("\n"),
+  );
+  assert.equal(
+    show({
+      usedDollars: 5,
+      balance: "$15.00",
+      grants: [
+        { amount: "$5.00", expiresAt: soon },
+        { amount: "$10.00", expiresAt: later },
+      ],
+    }, "claude", "used").title,
+    [
+      "accounts.window.remaining_format $15.00",
+      `$5.00 · ${expires(soon)}`,
+      `$10.00 · ${expires(later)}`,
+    ].join("\n"),
+  );
+
+  // When all known grants have already expired, fall back to expiry_unknown (not stale dates).
+  assert.equal(
+    show({
+      balance: "50",
+      expiries: [NOW - 10],
+      grants: [{ amount: "50", expiresAt: NOW - 10 }],
+    }, "codex").title,
+    "accounts.card.expiry_unknown",
+  );
+});
+
 test("Claude cards show confirmed zero but keep unknown resets unavailable even with usage", () => {
   const usage = { fiveHour: window(0), oneWeek: window(25), remainingResetCount: null, resetExpiries: [] };
   const resets = (overrides = {}, pool = "claude") =>

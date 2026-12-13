@@ -213,6 +213,7 @@ pub(crate) fn credits(value: &Value) -> Option<CreditSnapshot> {
     }
     found.then(|| CreditSnapshot {
         expiries: Vec::new(),
+        grants: Vec::new(),
         has_credits: balance > 0 && balance >= minimum,
         unlimited: false,
         balance: Some(balance.max(0).to_string()),

@@ -27,7 +27,9 @@ pub use application::{
     AgentSync, AgentSyncOutcome, Application, Paths, Preferences, SmartSwitchOutcome,
     SwitchExecution,
 };
-pub use models::{AccountSummary, ApiProxyStatus, CreditSnapshot, UsageSnapshot, UsageWindow};
+pub use models::{
+    AccountSummary, ApiProxyStatus, CreditGrant, CreditSnapshot, UsageSnapshot, UsageWindow,
+};
 pub mod codex;
 mod login_store;
 mod plan_tags;

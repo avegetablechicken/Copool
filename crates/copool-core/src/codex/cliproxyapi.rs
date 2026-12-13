@@ -50,6 +50,13 @@ pub(crate) async fn usage(relay: &Relay<'_>, account: &Account) -> Result<UsageS
         .to_owned());
     }
     // Each reading is as of its answer, as the pool's own are.
+    let payload_account_id = reply
+        .body
+        .get("account_id")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
     let first = crate::usage::parse_payload(reply.body, now_unix_seconds())?;
     let confirmation = with(&[
         ("User-Agent", "codex-tools-swift/0.1"),
@@ -66,6 +73,33 @@ pub(crate) async fn usage(relay: &Relay<'_>, account: &Account) -> Result<UsageS
         if let Ok(reply) = relay.send("GET", &reset_url, &credits, None).await {
             if (200..=299).contains(&reply.status) {
                 crate::usage::apply_reset_credits(&mut usage, &reply.body);
+            }
+        }
+    }
+    let resolved_account_id = account
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .or(payload_account_id.as_deref());
+    if crate::usage::needs_credit_balance_details(&usage) {
+        if let Some((balance_url, header_account_id)) = resolved_account_id
+            .and_then(|id| crate::usage::remaining_balance_url(&url, id).map(|u| (u, id)))
+        {
+            let mut balance_headers: Vec<_> = reading
+                .iter()
+                .copied()
+                .filter(|(name, _)| *name != "ChatGPT-Account-Id")
+                .collect();
+            balance_headers.push(("ChatGPT-Account-Id", header_account_id));
+            if let Ok(reply) = relay
+                .send("GET", &balance_url, &balance_headers, None)
+                .await
+            {
+                if (200..=299).contains(&reply.status) {
+                    let fetched_at = usage.fetched_at;
+                    crate::usage::apply_credit_balance(&mut usage, &reply.body, fetched_at);
+                }
             }
         }
     }

@@ -188,6 +188,7 @@ fn prepaid_credits(config: &Value) -> Option<CreditSnapshot> {
     let dollars = cents.max(0.0) / 100.0;
     Some(CreditSnapshot {
         expiries: Vec::new(),
+        grants: Vec::new(),
         has_credits: dollars > 0.0,
         unlimited: false,
         balance: Some(format!("${dollars:.2}")),
