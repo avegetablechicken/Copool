@@ -311,6 +311,19 @@ pub(crate) fn retain_known_resets(
 /// count is no account's.
 const MAX_RESETS: f64 = 1000.0;
 
+/// A grant's resets left: a whole number, not negative, as a number or digits.
+fn resets_left(value: &Value) -> Option<i64> {
+    let left = match value {
+        Value::String(text) => {
+            let digits = (1..=9).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
+            return digits.then(|| text.parse().ok()).flatten();
+        }
+        value => value.as_f64()?,
+    };
+    (left.is_finite() && left >= 0.0 && left.fract() == 0.0)
+        .then_some(left.min(i64::MAX as f64) as i64)
+}
+
 /// Remaining resets and their expiries, earliest first. Grant IDs are never read.
 pub(crate) fn banked_resets(block: &Value, now: i64) -> Option<(i64, Vec<i64>, Vec<ResetGrant>)> {
     if !block["eligible"].as_bool()? {
@@ -323,14 +336,27 @@ pub(crate) fn banked_resets(block: &Value, now: i64) -> Option<(i64, Vec<i64>, V
     }
     let grants = block["grants"].as_array()?;
     let (mut count, mut expiries, mut inventory) = (0, Vec::new(), Vec::new());
+    // As `scripts/check_claude_resets.py`: a grant held is counted even when
+    // it cannot be redeemed this moment; an expired, paused or not yet
+    // started one is not. A grant whose count or dates cannot be read
+    // leaves the whole count unknown, never a guessed smaller one.
     for grant in grants {
-        let ends = reset_at(&grant["ends_at"]);
-        if ends.is_some_and(|end| end <= now) {
+        let left = resets_left(&grant["resets_left"])?;
+        let date = |key: &str| match grant.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(value) => reset_at(value).map(Some),
+        };
+        let ends = date("ends_at")?;
+        let starts = date("starts_at")?;
+        let paused = match grant.get("paused") {
+            None => false,
+            Some(value) => value.as_bool()?,
+        };
+        if ends.is_some_and(|end| end <= now) || starts.is_some_and(|start| start > now) || paused {
             continue;
         }
         // Bounded in all: each reset left is one expiry listed.
-        let left = number(&grant["resets_left"])?;
-        let left = (left.clamp(0.0, MAX_RESETS) as i64).min(MAX_RESETS as i64 - count);
+        let left = left.min(MAX_RESETS as i64).min(MAX_RESETS as i64 - count);
         if left == 0 {
             continue;
         }

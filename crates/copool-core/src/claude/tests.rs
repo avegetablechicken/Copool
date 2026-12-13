@@ -390,10 +390,47 @@ fn banked_resets_count_what_unexpired_grants_have_left() {
     let several = vec![
         grant(1, "2026-10-22T16:00:00+00:00"),
         grant(2, "2026-11-01T00:00:00+00:00"),
-        grant(-3, "2026-11-01T00:00:00+00:00"),
     ];
     let several = usage(eligible(several));
     assert_eq!(several.remaining_reset_count, Some(3));
+    // As scripts/test_check_claude_resets.py: a grant held but not usable
+    // this moment counts; an expired, not yet started or paused one does not.
+    let with = |key: &str, value: Value| {
+        let mut grant = grant(1, "2026-11-01T00:00:00+00:00");
+        grant[key] = value;
+        grant
+    };
+    let mixed = vec![
+        with("usable_now", json!(false)),
+        with("resets_left", json!(1.0)),
+        with("ends_at", json!("2021-01-01T00:00:00Z")),
+        with("starts_at", json!("2099-01-01T00:00:00Z")),
+        with("paused", json!(true)),
+    ];
+    assert_eq!(usage(eligible(mixed)).remaining_reset_count, Some(2));
+    assert_eq!(
+        usage(eligible(vec![with("resets_left", json!("2"))])).remaining_reset_count,
+        Some(2)
+    );
+    // A count or date that cannot be read, even an expired grant's, leaves
+    // the whole count unknown rather than a smaller one.
+    for odd in [
+        with("resets_left", json!(-3)),
+        with("resets_left", json!(1.5)),
+        with("resets_left", json!(null)),
+        with("resets_left", json!("two")),
+        with("paused", json!("no")),
+        with("paused", json!(null)),
+        with("starts_at", json!("soon")),
+        {
+            let mut expired = with("ends_at", json!("2021-01-01T00:00:00Z"));
+            expired["resets_left"] = json!(-1);
+            expired
+        },
+    ] {
+        let grants = vec![grant(2, "2026-11-01T00:00:00+00:00"), odd.clone()];
+        assert_eq!(usage(eligible(grants)).remaining_reset_count, None, "{odd}");
+    }
     let ends = |at: &str| {
         chrono::DateTime::parse_from_rfc3339(at)
             .unwrap()
