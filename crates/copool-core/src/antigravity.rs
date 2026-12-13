@@ -203,6 +203,8 @@ impl LoginPool for AntigravityLogins<'_> {
     /// in its own form, even when the other store is unavailable. Each copy
     /// is read again just before it is written and left alone once it no
     /// longer holds what was renewed, as when agy switched meanwhile.
+    /// Succeeds once a copy took the renewal, logging what another could not;
+    /// fails only when none took it and one could not be read or written.
     async fn write_renewal(
         &self,
         update: impl Fn(&mut Document) -> bool + Send + Sync,
@@ -212,37 +214,62 @@ impl LoginPool for AntigravityLogins<'_> {
             .0
             .antigravity_read_item(storage, KeychainAccess::Background)
             .await;
-        let file = self.0.antigravity_token_file_login().and_then(|file| {
-            if let Some(mut file) = file {
-                let read = file.clone();
-                if update(&mut file)
-                    && self.0.antigravity_token_file_login()?.as_ref() == Some(&read)
-                {
-                    self.0.antigravity_save_token_file(&file)?;
-                }
+        // Whether each copy took the renewal.
+        let file = (|| {
+            let Some(mut file) = self.0.antigravity_token_file_login()? else {
+                return Ok(false);
+            };
+            let read = file.clone();
+            if !update(&mut file) || self.0.antigravity_token_file_login()?.as_ref() != Some(&read)
+            {
+                return Ok(false);
             }
-            Ok(())
-        });
-        if let Some(mut item) = item? {
+            self.0.antigravity_save_token_file(&file)?;
+            Ok(true)
+        })();
+        let item = async {
+            let Some(mut item) = item? else {
+                return Ok(false);
+            };
             let read = item.clone();
-            if update(&mut item)
-                && self
+            if !update(&mut item)
+                || self
                     .0
                     .antigravity_read_item(storage, KeychainAccess::Background)
                     .await?
                     .as_ref()
-                    == Some(&read)
+                    != Some(&read)
             {
-                self.0
-                    .antigravity_live()
-                    .write(
-                        pool_login::antigravity::encode(&item),
-                        KeychainAccess::Background,
-                    )
-                    .await?;
+                return Ok(false);
             }
+            self.0
+                .antigravity_live()
+                .write(
+                    pool_login::antigravity::encode(&item),
+                    KeychainAccess::Background,
+                )
+                .await?;
+            Ok::<_, String>(true)
         }
-        file
+        .await;
+        let copies = [("agy's login file", file), (login::ITEM, item)];
+        let errors: Vec<String> = copies
+            .iter()
+            .filter_map(|(copy, result)| result.as_ref().err().map(|e| format!("{copy}: {e}")))
+            .collect();
+        if copies.iter().any(|(_, result)| result == &Ok(true)) {
+            for error in &errors {
+                log::warn!(
+                    "Antigravity's renewal was written to one copy of its login, not {error}"
+                );
+            }
+            return Ok(());
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
     }
     fn document(login: &Document) -> &Value {
         &login.value
