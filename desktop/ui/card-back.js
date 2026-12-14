@@ -237,8 +237,7 @@
           busy || !V.canSayHi(account, host.cardContext()),
         ),
       );
-      // Greeting when the 5h window is idle and at set times are separate:
-      // each greets on its own.
+      // Auto can also start a weekly or monthly window on its own.
       section.group.append(
         backRow(
           tr("accounts.say_hi.auto"),
@@ -249,6 +248,11 @@
         ),
       );
       if (schedule.auto) section.group.append(autoRangeRow(account, state));
+      if (!V.hasSessionWindow(account, host.pool)) {
+        // The last failure can also be from an automatic greeting.
+        if (schedule.lastError) section.append(backHelp(schedule.lastError, true));
+        return section;
+      }
       const daily = el("div", "back-row back-stack");
       // What the times do shows on their name; a failed greeting under it.
       const dailyLabel = el("span", "back-label", tr("accounts.say_hi.times"));

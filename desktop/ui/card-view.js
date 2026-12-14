@@ -186,6 +186,15 @@
     // does, as the pool's own accounts' does.
     return account.providerKind !== "sub2api";
   }
+  /// Daily times apply to the whole account, including either model's
+  /// Session on Antigravity, even when that window has already started.
+  function hasSessionWindow(account, pool) {
+    const usage = account.usage;
+    return (
+      P.displayPercent(usage?.fiveHour) !== null ||
+      (pool === "antigravity" && P.displayPercent(usage?.thirdPartyFiveHour) !== null)
+    );
+  }
   /// What a hi could start on the card: "idle" when a window it starts shows
   /// no future reset, "started" when each shows one, "unknown" when usage is
   /// not known or reports no window a hi could start. Antigravity's
@@ -715,6 +724,7 @@
     proxyLabel,
     details,
     supportsSayHi,
+    hasSessionWindow,
     helloState,
     fiveHourIdle,
     helloTarget,

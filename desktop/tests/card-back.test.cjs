@@ -422,6 +422,8 @@ test("greeting times are added in order once and removed by value", async () => 
   assert.equal(state.schedule.auto, true);
 });
 
+const greeter = { id: "a", usage: { planType: "plus", fiveHour: { usedPercent: 0, resetAt: null } } };
+
 test("greeting edits made one after another each keep the ones before", async () => {
   const tick = () => new Promise((resolve) => setImmediate(resolve));
   const requests = [];
@@ -434,7 +436,7 @@ test("greeting edits made one after another each keep the ones before", async ()
       requests.push({ args, resolve: () => (fail ? reject(new Error(fail)) : resolve()) }),
     );
   };
-  const card = { id: "a", usage: { planType: "plus" }, proxyUrl: "" };
+  const card = { ...greeter, proxyUrl: "" };
   const controller = new Accounts(invoke, [card], () => {}, () => {}, { pool: "codex" });
   const notices = [];
   let renders = 0;
@@ -695,7 +697,6 @@ function cardFields() {
   });
   return { scope, back: CardBack.create(scope), inputs };
 }
-const greeter = { id: "a", usage: { planType: "plus", fiveHour: { usedPercent: 0, resetAt: null } } };
 function greetingTimesLabel(lastError) {
   const { back } = cardFields();
   const state = { adding: null, schedule: { auto: false, times: ["08:00"], lastError } };
@@ -760,6 +761,35 @@ test("Say hi now waits while its card refreshes, greets or renews", () => {
   assert.equal(offered({}), true);
   for (const ui of [{ refreshing: true }, { hi: "sent" }, { hi: "received" }, { renewing: true }])
     assert.equal(offered(ui), false, JSON.stringify(ui));
+});
+
+test("without a Session the editor hides daily times but keeps other greetings and saved times", async () => {
+  const saves = [];
+  const invoke = async (command, args) => {
+    if (command === "greeting_schedule") return { auto: true, times: ["08:00"], lastError: "Greeting failed" };
+    saves.push([command, args]);
+  };
+  const card = { id: "a", usage: { oneWeek: { usedPercent: 0 } } };
+  const controller = new Accounts(invoke, [card], () => {}, () => {}, { pool: "codex" });
+  const back = CardBack.create(host({ controller }));
+  const state = await edited(controller, "a");
+  const section = back.greetingSection(card, state);
+  assert.equal(section.find((n) => n.textContent === "accounts.say_hi.times"), null);
+  assert.equal(section.querySelector(".back-times"), null);
+  assert.equal(section.find((n) => n.textContent === "accounts.say_hi.now").disabled, false);
+  assert.ok(section.field("greeting-range"));
+  assert.equal(section.querySelector(".error").text, "Greeting failed");
+
+  const auto = section.field("greeting-auto");
+  auto.checked = false;
+  await auto.onchange();
+  assert.deepEqual(saves, [
+    ["set_greeting_schedule", { id: "a", auto: false, times: ["08:00"], autoStart: null, autoEnd: null }],
+  ]);
+  // A later refresh reports a Session again.
+  const refreshed = back.greetingSection(greeter, state);
+  assert.equal(refreshed.querySelector(".back-time").textContent, "08:00");
+  assert.ok(refreshed.querySelector(".add"));
 });
 
 test("what the greeting times do shows on their name, a failed greeting under it", () => {
@@ -855,7 +885,7 @@ test("auto greet shows During range bar when enabled and supports dragging acros
 test("daily greeting times show and save on the system's clock as the core gives them", async () => {
   const saves = [];
   const invoke = async (command, args) => saves.push([command, args]);
-  const card = { id: "a", usage: { planType: "plus" }, proxyUrl: "" };
+  const card = { ...greeter, proxyUrl: "" };
   const controller = new Accounts(invoke, [card], () => {}, () => {}, { pool: "codex" });
   const back = CardBack.create(host({ controller, notice: (error) => { throw error; } }));
   const state = {

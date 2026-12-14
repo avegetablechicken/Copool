@@ -907,6 +907,18 @@ test("A card's model switch chooses the pool its hi greets", () => {
   assert.equal(V.helloTarget({ id: "b", usage: { fiveHour: { usedPercent: 3 } } }, context()), null);
 });
 
+test("Daily greeting times need a reported Session window, whether idle or active", () => {
+  const hasSession = (usage, pool = "codex") => V.hasSessionWindow({ usage }, pool);
+  assert.equal(hasSession(null), false);
+  assert.equal(hasSession({ fiveHour: null, oneWeek: window(0) }), false);
+  assert.equal(hasSession({ oneMonth: window(0) }), false);
+  assert.equal(hasSession({ fiveHour: window(0) }), true);
+  assert.equal(hasSession({ fiveHour: window(15, NOW + 3600) }, "claude"), true);
+  // Antigravity schedules belong to the account and cover both models.
+  assert.equal(hasSession({ thirdPartyOneWeek: window(0) }, "antigravity"), false);
+  assert.equal(hasSession({ thirdPartyFiveHour: window(0) }, "antigravity"), true);
+});
+
 test("Codex greetings apply to non-Sub2api cards of any plan with an idle window", () => {
   const can = (account, pool = "codex") => V.canSayHi(account, context({ pool }));
   const card = { id: "a", planType: "plus", usage: { fiveHour: { usedPercent: 0, resetAt: null } } };

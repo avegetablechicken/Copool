@@ -165,6 +165,9 @@ impl GreetingSchedule {
         day: &str,
         time: &str,
     ) -> (Option<i64>, bool) {
+        let Some(usage) = &account.usage else {
+            return (None, false);
+        };
         // The earliest of the card's start-on-use windows whose quota is not
         // full and that is idle now. An Antigravity or Codex window without a
         // reset reports none until a hi starts it, never the reset it last
@@ -175,22 +178,21 @@ impl GreetingSchedule {
         // start (`hello_targets` leaves it out), nor has a Codex card
         // reporting no window it starts, so neither is ever idle.
         let antigravity = pool == Pool::Antigravity;
-        let Some(reset) = account.usage.as_ref().and_then(|u| {
-            let idle = if matches!(pool, Pool::Antigravity | Pool::Codex) {
-                u.fetched_at
-            } else {
-                0
-            };
-            greeting_pools(pool, u, now)
-                .into_iter()
-                .filter(|(window, exhausted)| !exhausted && (window.is_some() || !antigravity))
-                .filter_map(|(window, _)| {
-                    let offset = window.and_then(|w| w.clock_offset_seconds).unwrap_or(0);
-                    let reset = window.and_then(|w| w.reset_at).unwrap_or(idle);
-                    (reset <= now.saturating_add(offset)).then_some(reset)
-                })
-                .min()
-        }) else {
+        let idle = if matches!(pool, Pool::Antigravity | Pool::Codex) {
+            usage.fetched_at
+        } else {
+            0
+        };
+        let Some(reset) = greeting_pools(pool, usage, now)
+            .into_iter()
+            .filter(|(window, exhausted)| !exhausted && (window.is_some() || !antigravity))
+            .filter_map(|(window, _)| {
+                let offset = window.and_then(|w| w.clock_offset_seconds).unwrap_or(0);
+                let reset = window.and_then(|w| w.reset_at).unwrap_or(idle);
+                (reset <= now.saturating_add(offset)).then_some(reset)
+            })
+            .min()
+        else {
             return (None, false);
         };
         let auto = (self.auto
@@ -198,7 +200,11 @@ impl GreetingSchedule {
             && self.last_auto.is_none_or(|last| reset > last)
             && now >= self.retry_after)
             .then_some(reset);
-        (auto, self.timed_pending(day, time))
+        // Keep saved daily times dormant while the editor hides them
+        // (card-view.js's hasSessionWindow). Auto can still start longer windows.
+        let has_session =
+            usage.five_hour.is_some() || (antigravity && usage.third_party_five_hour.is_some());
+        (auto, has_session && self.timed_pending(day, time))
     }
     /// Whether `time` (HH:MM on its clock) falls within the configured
     /// auto-greet range.
@@ -605,7 +611,7 @@ mod tests {
             times: vec!["08:00".into()],
             ..Default::default()
         };
-        // Weekly-only Pro account before any usage (rolling reset cleared to None): due now.
+        // Weekly-only Pro before any usage: only Auto is due, even at a saved daily time.
         account.usage = Some(
             serde_json::from_value(serde_json::json!({
                 "planType": "pro",
@@ -616,7 +622,7 @@ mod tests {
         );
         assert_eq!(
             s.due(Pool::Codex, &account, 100, "2026-12-13", "08:00"),
-            (Some(100), true)
+            (Some(100), false)
         );
         assert!(!windows_started(Pool::Codex, &account, 100));
 
@@ -663,7 +669,7 @@ mod tests {
         );
         assert_eq!(
             s.due(Pool::Codex, &account, 605000, "2026-12-20", "08:00"),
-            (Some(605000), true)
+            (Some(605000), false)
         );
 
         // Cached past weekly reset also triggers, using the expired reset timestamp.
@@ -677,7 +683,7 @@ mod tests {
         );
         assert_eq!(
             s.due(Pool::Codex, &account, 605000, "2026-12-20", "08:00"),
-            (Some(604900), true)
+            (Some(604900), false)
         );
 
         // A card reporting no window a hi starts (credits only), or a weekly
@@ -757,7 +763,7 @@ mod tests {
         s.last_auto = Some(100);
         s.retry_after = 400;
 
-        // Monthly-only Codex Free account.
+        // Monthly-only Codex Free account: only Auto can start the month.
         account.usage = Some(
             serde_json::from_value(serde_json::json!({
                 "planType": "free",
@@ -768,7 +774,7 @@ mod tests {
         );
         assert_eq!(
             s.due(Pool::Codex, &account, 700, "2026-12-20", "08:00"),
-            (Some(700), true)
+            (Some(700), false)
         );
         assert!(!windows_started(Pool::Codex, &account, 700));
         account
@@ -814,6 +820,47 @@ mod tests {
             (None, false)
         );
         assert!(windows_started(Pool::Codex, &account, 700));
+    }
+    #[test]
+    fn saved_daily_times_wait_for_a_session_and_resume_without_catching_up() {
+        let stored: crate::models::StoredAccount = serde_json::from_value(serde_json::json!({
+            "id":"test", "label":"test", "accountId":"test", "addedAt":0, "updatedAt":0, "authJson":{}
+        }))
+        .unwrap();
+        let mut account = stored.to_summary(None);
+        // A schedule saved before the editor hid daily times. Auto is off.
+        let schedule: GreetingSchedule = serde_json::from_value(serde_json::json!({
+            "auto": false, "times": ["08:00", "12:00"]
+        }))
+        .unwrap();
+        let due = |pool, account: &AccountSummary, time| {
+            schedule.due(pool, account, 100, "2026-12-14", time)
+        };
+        account.usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "oneWeek": {"usedPercent": 0, "windowSeconds": 604800},
+                "fetchedAt": 100
+            }))
+            .unwrap(),
+        );
+        for pool in [Pool::Codex, Pool::Claude, Pool::Antigravity] {
+            assert_eq!(due(pool, &account, "08:00"), (None, false));
+        }
+
+        // The next reading restores a Session. Only the next daily time fires.
+        let session = serde_json::from_value(serde_json::json!({
+            "usedPercent": 0, "windowSeconds": 18000
+        }))
+        .unwrap();
+        account.usage.as_mut().unwrap().five_hour = Some(session);
+        assert_eq!(due(Pool::Codex, &account, "08:01"), (None, false));
+        assert_eq!(due(Pool::Codex, &account, "12:00"), (None, true));
+
+        // Antigravity may report just the third-party model's Session.
+        let usage = account.usage.as_mut().unwrap();
+        usage.third_party_five_hour = usage.five_hour.take();
+        assert_eq!(due(Pool::Antigravity, &account, "12:00"), (None, true));
+        assert_eq!(schedule.times, ["08:00", "12:00"]);
     }
     #[test]
     fn auto_waits_for_reset_and_daily_times_are_not_replayed() {
