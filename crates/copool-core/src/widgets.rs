@@ -252,9 +252,9 @@ fn snapshot(cards: Vec<CardSnapshot>, mode: &str, now: i64) -> Snapshot {
 }
 /// A pool's cards in the account page's order: ranked as the pool lists
 /// them, then as they were dragged into (`order`, the pool's saved keys).
-fn in_page_order(accounts: &[AccountSummary], order: &[String]) -> Vec<AccountSummary> {
+fn in_page_order(pool: Pool, accounts: &[AccountSummary], order: &[String]) -> Vec<AccountSummary> {
     let mut accounts = accounts.to_vec();
-    sort_for_display(&mut accounts);
+    sort_for_display(pool, &mut accounts);
     in_card_order(accounts, order)
 }
 pub fn build(
@@ -265,7 +265,7 @@ pub fn build(
     offset_seconds: Option<i32>,
     now: i64,
 ) -> Snapshot {
-    let cards = in_page_order(accounts, order)
+    let cards = in_page_order(pool, accounts, order)
         .iter()
         .map(|a| card(pool, a, offset_seconds, now))
         .collect();
@@ -285,13 +285,14 @@ pub fn build_all(
     let mut leading = vec![];
     let mut others = vec![];
     for &(pool, accounts) in pools {
-        let mut accounts = in_page_order(accounts, order.of(pool))
+        let mut accounts = in_page_order(pool, accounts, order.of(pool))
             .into_iter()
             .map(|a| (pool, a));
         leading.extend(accounts.next());
         others.extend(accounts);
     }
-    others.sort_by(|(_, a), (_, b)| remaining_score(b).total_cmp(&remaining_score(a)));
+    // Entry plans of every pool count alike (`Pool::plan_weight`).
+    others.sort_by(|(p, a), (q, b)| remaining_score(*q, b).total_cmp(&remaining_score(*p, a)));
     let cards = leading
         .into_iter()
         .chain(others)

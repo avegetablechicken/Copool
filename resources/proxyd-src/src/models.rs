@@ -242,16 +242,24 @@ impl UsageSnapshot {
             (None, None, None) => None,
         }
     }
-    /// How much an account has left, as Copool and its proxies rank
-    /// accounts: 70% of what is left of its week (its month, for Codex Free)
-    /// and 30% of its five hours, each from 0 to 100.
-    pub fn remaining_score(&self) -> f64 {
+    /// How much an account of `pool` on `plan` (the plan this usage reports,
+    /// else the login's) has left, as Copool and its proxies rank accounts:
+    /// 70% of what is left of its week (its month, for Codex Free) and 30%
+    /// of its five hours, each from 0 to 100, weighed by its plan
+    /// ([`Pool::plan_weight`]).
+    pub fn remaining_score(&self, pool: Pool, plan: Option<&str>) -> f64 {
         let long = self
             .one_week
             .as_ref()
             .or(self.one_month.as_ref())
             .map_or(0.0, |w| (100.0 - w.used_percent).clamp(0.0, 100.0));
-        0.7 * long + 0.3 * self.five_hour_remaining().unwrap_or(0.0)
+        let left = 0.7 * long + 0.3 * self.five_hour_remaining().unwrap_or(0.0);
+        let plan = self
+            .plan_type
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .or(plan);
+        left * pool.plan_weight(plan)
     }
 }
 
@@ -611,6 +619,58 @@ impl Pool {
             Self::Antigravity => "/antigravity",
             Self::Claude => "/anthropic",
             Self::Grok => "/grok",
+        }
+    }
+    /// How much what is left of a plan counts when accounts are ranked
+    /// (`UsageSnapshot::remaining_score`), the entry subscription counting
+    /// once: Free, whose whole allowance is small, 0.3; the plans of $100 to
+    /// $300 1.5 (5x) and 2 (20x); Codex's Pro 50x 2.5; any other plan, or
+    /// none known, once. Larger plans count only a little more, so they are
+    /// preferred while they have much left, not used until they are spent.
+    pub fn plan_weight(self, plan: Option<&str>) -> f64 {
+        const FREE: f64 = 0.3;
+        const ENTRY: f64 = 1.0;
+        const TIMES_5: f64 = 1.5;
+        const TIMES_20: f64 = 2.0;
+        const TIMES_50: f64 = 2.5;
+        let Some(plan) = plan else {
+            return ENTRY;
+        };
+        // "MAX_20X", " Ultra  5x " and "SuperGrok Heavy" read alike.
+        let plan = plan
+            .to_ascii_lowercase()
+            .replace(['_', '-'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if plan.split(' ').any(|word| word == "free") {
+            return FREE;
+        }
+        match self {
+            Self::Codex => match plan.as_str() {
+                "prolite" => TIMES_5,
+                "pro" => TIMES_20,
+                "promax" => TIMES_50,
+                _ => ENTRY,
+            },
+            Self::Claude => {
+                let name = plan.strip_prefix("claude ").unwrap_or(&plan);
+                match name {
+                    "ultra" | "max 20x" => TIMES_20,
+                    _ if name == "max" || name.starts_with("max ") => TIMES_5,
+                    _ => ENTRY,
+                }
+            }
+            Self::Antigravity => match plan.as_str() {
+                "ultra 5x" | "ultra lite" => TIMES_5,
+                _ if plan.starts_with("ultra") => TIMES_20,
+                _ => ENTRY,
+            },
+            Self::Grok => match plan.replace(' ', "").as_str() {
+                "supergrokheavy" => TIMES_20,
+                "supergrokplus" | "super" | "ultra" => TIMES_5,
+                _ => ENTRY,
+            },
         }
     }
 }

@@ -320,7 +320,7 @@ impl Application {
     /// remaining quota, and no switch when that is already the current one.
     pub async fn smart_switch(&self, pool: Pool) -> Result<SmartSwitchOutcome> {
         let accounts = self.accounts(pool).await?;
-        let score = crate::ranking::remaining_score;
+        let score = |a: &AccountSummary| crate::ranking::remaining_score(pool, a);
         // Swift's max(by:) keeps the first of equal scores, so a tie with the
         // current account (listed first) is no reason to switch.
         let best =
@@ -363,9 +363,9 @@ impl Application {
         }
         let candidates: Vec<_> = accounts
             .into_iter()
-            .filter(|a| a.is_current || eligible(a))
+            .filter(|a| a.is_current || eligible(pool, a))
             .collect();
-        if let Some(target) = crate::ranking::auto_switch_target(&candidates) {
+        if let Some(target) = crate::ranking::auto_switch_target(pool, &candidates) {
             self.switch_with_access(pool, &target.id, KeychainAccess::Background)
                 .await?;
             return Ok(Some(target.id.clone()));

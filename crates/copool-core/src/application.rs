@@ -779,11 +779,11 @@ fn validate_proxy(value: &str) -> Result<()> {
 
 /// Whether automatic switching may choose this card: available, fresh and
 /// with quota left.
-pub(crate) fn eligible(a: &AccountSummary) -> bool {
+pub(crate) fn eligible(pool: Pool, a: &AccountSummary) -> bool {
     a.available
         && a.usage_error.is_none()
         && !crate::ranking::exhausted(a)
-        && crate::ranking::remaining_score(a) > 0.0
+        && crate::ranking::remaining_score(pool, a) > 0.0
         && a.usage
             .as_ref()
             .is_some_and(|u| (0..=900).contains(&(now_unix_seconds() - u.fetched_at)))
@@ -1434,7 +1434,7 @@ mod tests {
             third_party_one_week: None,
             fable_one_week: None,
         });
-        assert!(eligible(&account.to_summary(None)));
+        assert!(eligible(Pool::Codex, &account.to_summary(None)));
         account
             .usage
             .as_mut()
@@ -1443,7 +1443,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .used_percent = 100.0;
-        assert!(!eligible(&account.to_summary(None)));
+        assert!(!eligible(Pool::Codex, &account.to_summary(None)));
         account
             .usage
             .as_mut()
@@ -1453,15 +1453,15 @@ mod tests {
             .unwrap()
             .used_percent = 10.0;
         account.usage.as_mut().unwrap().fetched_at = 1;
-        assert!(!eligible(&account.to_summary(None)));
+        assert!(!eligible(Pool::Codex, &account.to_summary(None)));
         account.usage.as_mut().unwrap().fetched_at = now_unix_seconds();
         account.usage_error = Some("failed".into());
-        assert!(!eligible(&account.to_summary(None)));
+        assert!(!eligible(Pool::Codex, &account.to_summary(None)));
         account.usage_error = None;
         account
             .extra
             .insert("displayStatus".into(), "deleted".into());
-        assert!(!eligible(&account.to_summary(None)));
+        assert!(!eligible(Pool::Codex, &account.to_summary(None)));
     }
 
     #[tokio::test]

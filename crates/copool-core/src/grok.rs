@@ -440,7 +440,7 @@ impl Application {
             })
             .chain(self.provider_cards(Pool::Grok, provider)?)
             .collect();
-        crate::ranking::sort_for_display(&mut summaries);
+        crate::ranking::sort_for_display(Pool::Grok, &mut summaries);
         Ok(summaries)
     }
     /// The provider Grok Build uses: on a provider's gateway, the provider;

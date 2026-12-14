@@ -134,8 +134,11 @@ impl Application {
                         && a.status.eq_ignore_ascii_case("active")
                 })
                 .max_by(|a, b| {
-                    crate::ranking::remaining_score(&a.summary(String::new()))
-                        .total_cmp(&crate::ranking::remaining_score(&b.summary(String::new())))
+                    crate::ranking::remaining_score(Pool::Antigravity, &a.summary(String::new()))
+                        .total_cmp(&crate::ranking::remaining_score(
+                            Pool::Antigravity,
+                            &b.summary(String::new()),
+                        ))
                 })
             else {
                 continue;

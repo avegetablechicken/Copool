@@ -1,5 +1,7 @@
 # Rust 跨平台版本
 
+2026-12-14（按套餐加权的余量评分）：账号排序的分数仍是“周（Codex Free 为月）剩余 × 70% + 5 小时剩余 × 30%”，现在再乘以套餐权重（`Pool::plan_weight`，与远端 daemon 共用）。Free 为 0.3；入门档（Codex Plus/Go/Team/Business/Enterprise、Claude Pro、Google AI Pro、SuperGrok 与 SuperGrok Lite）和未知套餐为 1；5x 档（Codex Pro 5x、Claude Max/Max 5x、Google AI Ultra 5x、SuperGrok Plus）为 1.5；20x 档（Codex Pro 20x、Claude Max 20x/Ultra、Google AI Ultra/Ultra 20x、SuperGrok Heavy）为 2；Codex Pro 50x 为 2.5。套餐取用量上报的，没有时取登录里的。此前 Codex Free 没有 5 小时窗口，这一项按满额计，用掉一半的 Free 能得 65 分，高过许多付费账号；现在只有 19.5 分。大套餐的权重有意压低，20x 套餐剩余不到一半时就排在满额入门档之后，避免一直使用大套餐。卡片默认排序、小组件、一键切换、额度用完时的自动切换、本地和远端 API 代理选择账号都用这个分数。Codex Go 的额度比 Plus 少，但比例未知，暂按入门档计。x86_64 与 aarch64 两份 Linux musl 守护进程归档已重新构建，`verify_proxyd.py` 核对通过；未向真实远端部署。macOS 上离线测试通过（核心 861 项、另有 2 项默认忽略，桌面端 9 项，前端 284 项）。
+
 2026-12-14（小组件按卡片顺序排列）：小组件不再按剩余额度排序，而是沿用账户页的卡片顺序，即用户拖拽保存的 `accountOrder`。当前卡片始终排在第一位；已保存的卡片按保存的顺序排列，尚未保存的卡片仍按剩余额度排在后面；同一 Sub2api 提供商的多张卡片排在一起，组内按 Sub2api 账号 ID 排序，与 `presentation.js` 的 `providerGroups`、`orderEntries` 一致（核心实现为 `ranking::in_card_order`）。合并小组件先按池的顺序列出各池按卡片顺序排在第一的卡片，其余卡片仍跨池按剩余额度排序（各池之间没有用户定的顺序），额度相同时保持池和卡片的顺序。保存的卡片顺序或用量显示方式改变后，会立即重新发布小组件；以前要等账号数据变化后才会更新。macOS 上离线测试通过（核心 858 项、另有 2 项默认忽略，桌面端 9 项，前端 284 项），未在桌面上放置小组件实际查看。
 
 2026-12-14（每天定时打招呼）：账号未上报 5 小时会话窗口（Session）时，卡片编辑页隐藏“每天定时打招呼”，后台暂停执行已保存的定时问候。原有时间保留，窗口恢复后按原计划执行，错过的时间不补发。Antigravity 的 Gemini 或 Claude 任一分组有会话窗口即可。立即打招呼和自动打招呼的规则不变，只有周或月窗口的 Codex 账号仍能自动问候。macOS 上离线测试通过（核心 856 项、另有 2 项默认忽略，桌面端 9 项，前端 284 项在 LF 和 CRLF 下均通过），未在原生应用中手动验证。

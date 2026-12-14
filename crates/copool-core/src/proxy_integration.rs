@@ -288,8 +288,10 @@ pub(crate) fn candidates_with_keys(
             .iter()
             .filter(|a| ids.contains(&a.id) && a.status.eq_ignore_ascii_case("active"))
             .max_by(|a, b| {
-                crate::ranking::remaining_score(&a.summary(String::new()))
-                    .total_cmp(&crate::ranking::remaining_score(&b.summary(String::new())))
+                let codex = crate::Pool::Codex;
+                crate::ranking::remaining_score(codex, &a.summary(String::new())).total_cmp(
+                    &crate::ranking::remaining_score(codex, &b.summary(String::new())),
+                )
             })
             .cloned()
         else {

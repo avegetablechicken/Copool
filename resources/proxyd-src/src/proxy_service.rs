@@ -136,6 +136,8 @@ pub(crate) struct ProxyStorageContext {
 
 #[derive(Clone)]
 struct ProxyCandidate {
+    /// The pool whose account it is, which ranks its plan.
+    pool: Pool,
     is_preferred_current: bool,
     id: String,
     label: String,
@@ -2486,6 +2488,7 @@ fn account_to_proxy_candidate(pool: Pool, account: StoredAccount) -> Option<Prox
     };
     let renews = account.renews();
     Some(ProxyCandidate {
+        pool,
         renews,
         is_preferred_current: false,
         id: account.id,
@@ -2525,10 +2528,9 @@ fn compare_proxy_candidates(left: &ProxyCandidate, right: &ProxyCandidate) -> Or
 
 /// The candidate's usage score, as the app ranks its cards; 0 without usage.
 fn remaining_score(candidate: &ProxyCandidate) -> f64 {
-    candidate
-        .usage
-        .as_ref()
-        .map_or(0.0, UsageSnapshot::remaining_score)
+    candidate.usage.as_ref().map_or(0.0, |usage| {
+        usage.remaining_score(candidate.pool, candidate.plan_type.as_deref())
+    })
 }
 
 async fn order_proxy_candidates_for_runtime(
@@ -2903,6 +2905,7 @@ async fn refresh_proxy_candidate_auth(
         })?;
 
     Ok(ProxyCandidate {
+        pool: candidate.pool,
         renews: candidate.renews,
         is_preferred_current: candidate.is_preferred_current,
         id: candidate.id.clone(),
@@ -4305,6 +4308,7 @@ mod tests {
         new_proxy_storage_context, persist_candidate_usage_result,
         persist_refreshed_candidate_auth, refresh_proxy_candidate_auth,
     };
+    use crate::models::Pool;
     use crate::models::UsageSnapshot;
     use crate::models::UsageWindow;
     use crate::store::{
@@ -5837,8 +5841,16 @@ data: {"type":"response.completed","response":{"id":"resp_123","created_at":1,"m
             std::cmp::Ordering::Less
         );
         assert!(
-            earlier.usage.as_ref().unwrap().remaining_score()
-                < later.usage.as_ref().unwrap().remaining_score()
+            earlier
+                .usage
+                .as_ref()
+                .unwrap()
+                .remaining_score(Pool::Codex, None)
+                < later
+                    .usage
+                    .as_ref()
+                    .unwrap()
+                    .remaining_score(Pool::Codex, None)
         );
     }
 
@@ -5863,6 +5875,29 @@ data: {"type":"response.completed","response":{"id":"resp_123","created_at":1,"m
             compare_proxy_candidates(&fresh, &spent),
             std::cmp::Ordering::Less
         );
+    }
+
+    /// The proxies weigh plans as the cards do: a Free account half used
+    /// gives way to a paid one with less of its own left.
+    #[test]
+    fn a_used_free_account_gives_way_to_a_paid_one() {
+        let mut free = make_proxy_candidate("free", "acc-free", None, None, 1);
+        let usage = free.usage.as_mut().unwrap();
+        usage.one_month = Some(UsageWindow {
+            clock_offset_seconds: None,
+            used_percent: 50.0,
+            window_seconds: 30 * 24 * 60 * 60,
+            reset_at: None,
+        });
+        free.plan_type = Some("free".into());
+        let mut plus = make_proxy_candidate("plus", "acc-plus", Some(60.0), Some(50.0), 2);
+        plus.plan_type = Some("plus".into());
+        for compare in [
+            compare_proxy_candidates,
+            |a: &ProxyCandidate, b: &ProxyCandidate| compare_runtime_proxy_candidates(None, a, b),
+        ] {
+            assert_eq!(compare(&plus, &free), std::cmp::Ordering::Less);
+        }
     }
 
     #[test]
@@ -5898,6 +5933,7 @@ data: {"type":"response.completed","response":{"id":"resp_123","created_at":1,"m
         added_at: i64,
     ) -> ProxyCandidate {
         ProxyCandidate {
+            pool: Pool::Codex,
             renews: true,
             is_preferred_current: false,
             id: id.to_string(),

@@ -816,7 +816,7 @@ impl Application {
             })
             .chain(self.provider_cards(Pool::Antigravity, provider)?)
             .collect();
-        crate::ranking::sort_for_display(&mut summaries);
+        crate::ranking::sort_for_display(Pool::Antigravity, &mut summaries);
         Ok(summaries)
     }
     /// The pool's cards as stored, without reading agy's login, which is in

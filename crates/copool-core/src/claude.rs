@@ -1531,7 +1531,7 @@ impl Application {
             })
             .chain(self.provider_cards(Pool::Claude, provider)?)
             .collect();
-        crate::ranking::sort_for_display(&mut summaries);
+        crate::ranking::sort_for_display(Pool::Claude, &mut summaries);
         Ok(summaries)
     }
     /// Adds or updates an account, which waits for a manual refresh unless

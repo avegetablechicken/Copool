@@ -429,7 +429,7 @@ impl Application {
         // Sub2api cards are current while Codex uses their provider.
         let provider = self.codex_provider_in_use()?;
         summaries.extend(self.provider_cards(Pool::Codex, provider.as_deref())?);
-        crate::ranking::sort_for_display(&mut summaries);
+        crate::ranking::sort_for_display(Pool::Codex, &mut summaries);
         Ok(summaries)
     }
     /// Imports the login Codex uses.
