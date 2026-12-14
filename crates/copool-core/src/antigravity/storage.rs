@@ -2,20 +2,22 @@
 //! system's credential store, or `TOKEN_FILE` beside its settings.
 //!
 //! On Linux agy decides it once per run (agy 1.5.29, its
-//! `compositeTokenStorage`), from its own environment:
+//! `compositeTokenStorage`), from its environment:
 //! - the file alone when `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is `1` or `true`, when
-//!   its environment has no usable keyring (an SSH session, no D-Bus session
-//!   bus, a container, WSL), or when it recorded a keyring timeout within
-//!   the last hour (`cache/antigravity-keyring-unavailable` beside its
-//!   settings);
+//!   the host/session has no usable keyring (no D-Bus session bus, a container,
+//!   WSL), or when agy recorded a keyring timeout within the last hour
+//!   (`cache/antigravity-keyring-unavailable` beside its settings);
 //! - otherwise the item first. Holding a login, the item's is used, whatever
 //!   the file holds; the file's only when the item holds none, cannot be
 //!   read, holds nothing agy could use, or does not answer within five
 //!   seconds.
 //!
-//! macOS can reuse an unlocked Keychain even over SSH. Let the Keychain
-//! tool handle authorization there, without imposing the Linux timeout.
-//! Copool uses its own process environment, as agy started from it would.
+//! Copool itself is a desktop application, so incoming `SSH_*` variables
+//! inherited from a shell that launched or restarted Copool never put it into
+//! file-only mode (neither on Linux nor on macOS): on Linux `ItemFirst` writes
+//! both the Secret Service item and the token file, serving desktop and SSH
+//! runs of agy alike; on macOS the Keychain stays primary unless file storage
+//! is explicitly forced.
 use std::path::Path;
 use std::time::Duration;
 
@@ -51,23 +53,15 @@ pub(crate) const ITEM_QUIET: Duration = if cfg!(test) {
 /// How long a recorded keyring timeout keeps agy on its file.
 const MARKER_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const FORCE_FILE: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
-const SSH_VARS: [&str; 3] = ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"];
 /// The marker agy leaves after a keyring timeout, beside its settings.
 const MARKER: &str = "cache/antigravity-keyring-unavailable";
 
 /// The storage policy before checking for a recent timeout.
-pub(crate) async fn current() -> Storage {
+pub(crate) fn current() -> Storage {
     #[cfg(target_os = "linux")]
     return decide(&System);
     #[cfg(target_os = "macos")]
-    return macos(
-        &std::env::var(FORCE_FILE).unwrap_or_default(),
-        SSH_VARS
-            .into_iter()
-            .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())),
-        &super::security::Security,
-    )
-    .await;
+    return macos(&std::env::var(FORCE_FILE).unwrap_or_default());
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     Storage::Later
 }
@@ -109,11 +103,9 @@ fn forced_file(value: &str) -> bool {
 }
 
 #[cfg(any(target_os = "macos", test))]
-pub(super) async fn macos(force: &str, ssh: bool, tool: &dyn super::security::Tool) -> Storage {
+pub(super) fn macos(force: &str) -> Storage {
     if forced_file(force) {
         Storage::File(FORCE_FILE)
-    } else if ssh && !super::security::available_over_ssh(tool).await {
-        Storage::File("an SSH session without access to the Keychain")
     } else {
         Storage::Keychain
     }
@@ -154,9 +146,6 @@ fn without_keyring(env: &dyn Environment) -> Option<&'static str> {
         if !env.is_socket(&socket) {
             return Some("no D-Bus session bus");
         }
-    }
-    if SSH_VARS.into_iter().any(set) {
-        return Some("an SSH session");
     }
     let wsl = set("WSL_DISTRO_NAME")
         || set("WSL_INTEROP")
@@ -239,18 +228,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn ssh_env_vars_do_not_put_desktop_copool_in_file_only_mode() {
+        for name in ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"] {
+            let mut env = Fake::default();
+            env.vars.insert(name, "10.0.0.2 5000 22");
+            assert_eq!(decide(&env), Storage::ItemFirst);
+        }
+    }
+
+    #[test]
+    fn macos_uses_keychain_unless_file_storage_is_forced() {
+        for value in ["", "0", "false", "yes"] {
+            assert_eq!(macos(value), Storage::Keychain);
+        }
+        for value in ["1", "true", " TRUE "] {
+            assert_eq!(macos(value), Storage::File(FORCE_FILE));
+        }
+    }
+
+    #[test]
     fn agy_keeps_to_its_file_where_it_finds_no_usable_keyring() {
         let with = |name, value| {
             let mut env = Fake::default();
             env.vars.insert(name, value);
             decide(&env)
         };
-        for name in SSH_VARS {
-            assert_eq!(
-                with(name, "10.0.0.2 5000 22"),
-                Storage::File("an SSH session")
-            );
-        }
         for name in ["WSL_DISTRO_NAME", "WSL_INTEROP"] {
             assert_eq!(with(name, "Ubuntu"), Storage::File("WSL"));
         }

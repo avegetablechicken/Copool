@@ -37,6 +37,9 @@ WINDOWS = os.name == 'nt'
 # What a GUI process on Linux needs of its desktop session.
 SESSION = ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE', 'XDG_RUNTIME_DIR',
            'DBUS_SESSION_BUS_ADDRESS', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_DESKTOP', 'DESKTOP_SESSION')
+# Incoming SSH shell session markers that must not leak into a desktop Copool
+# process (SSH_AUTH_SOCK stays so remote server operations can use an agent).
+SSH_SESSION = ('SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY')
 
 
 def target(app):
@@ -149,8 +152,9 @@ def _has_display(environment):
 
 def session_environment(pids):
     """The environment to start Copool in on Linux: this shell's, with the
-    desktop session of a running copy in place of its own. Refuses, before
-    anything is stopped, when there is no display to start on."""
+    desktop session of a running copy in place of its own and without incoming
+    SSH terminal variables. Refuses, before anything is stopped, when there is
+    no display to start on."""
     for pid in pids:
         try:
             raw = Path(f'/proc/{pid}/environ').read_bytes()
@@ -158,11 +162,14 @@ def session_environment(pids):
             continue
         theirs = dict(item.split('=', 1) for item in raw.decode(errors='replace').split('\0') if '=' in item)
         if _has_display(theirs):
-            environment = {key: value for key, value in os.environ.items() if key not in SESSION}
+            environment = {
+                key: value for key, value in os.environ.items()
+                if key not in SESSION and key not in SSH_SESSION
+            }
             environment.update((key, theirs[key]) for key in SESSION if key in theirs)
             return environment
     if _has_display(os.environ):
-        return dict(os.environ)
+        return {key: value for key, value in os.environ.items() if key not in SSH_SESSION}
     raise SystemExit('No display to start Copool on: neither a running Copool nor this shell has '
                      'DISPLAY or WAYLAND_DISPLAY. Run this from the desktop session, or set them.')
 

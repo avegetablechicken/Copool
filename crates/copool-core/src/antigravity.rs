@@ -209,7 +209,7 @@ impl LoginPool for AntigravityLogins<'_> {
         &self,
         update: impl Fn(&mut Document) -> bool + Send + Sync,
     ) -> Result<()> {
-        let storage = self.0.antigravity_storage().await;
+        let storage = self.0.antigravity_storage();
         let item = self
             .0
             .antigravity_read_item(storage, KeychainAccess::Background)
@@ -502,12 +502,12 @@ impl Application {
     fn set_antigravity_settings(&self, path: PathBuf) {
         *self.antigravity.settings.write().unwrap() = path;
     }
-    /// Where agy started from this process would look for its login.
-    async fn antigravity_storage(&self) -> Storage {
+    /// Where agy started from this desktop session looks for its login.
+    fn antigravity_storage(&self) -> Storage {
         let selected = *self.antigravity.storage.read().unwrap();
         let storage = match selected {
             Some(storage) => storage,
-            None => storage::current().await,
+            None => storage::current(),
         };
         storage.with_timeout_marker(&self.antigravity_settings_path())
     }
@@ -545,7 +545,7 @@ impl Application {
         access: KeychainAccess,
         invalid_file_is_none: bool,
     ) -> Result<Option<Document>> {
-        let storage = self.antigravity_storage().await;
+        let storage = self.antigravity_storage();
         let item = self.antigravity_read_item(storage, access).await;
         if storage != Storage::Later {
             match &item {
@@ -726,7 +726,7 @@ impl Application {
     /// Only a switch replaces a login. Restore the file if the required
     /// credential store write fails.
     async fn antigravity_write_live(&self, login: &Document, access: KeychainAccess) -> Result<()> {
-        if let Storage::File(_) = self.antigravity_storage().await {
+        if let Storage::File(_) = self.antigravity_storage() {
             if let Ok(previous) = std::fs::read(self.antigravity_token_file()) {
                 if !self.antigravity_may_replace_token_file(&previous, access)? {
                     return Err(format!(

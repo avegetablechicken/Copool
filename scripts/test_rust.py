@@ -10,6 +10,7 @@ parser.add_argument('--offline',action='store_true')
 args=parser.parse_args()
 commands=[['cargo','fmt','--all','--','--check'],['cargo','test','-p','copool-core','--locked']+(['--offline'] if args.offline else []),['cargo','test','-p','copool-desktop','--locked']+(['--offline'] if args.offline else []),['node','--test',*map(str,sorted((ROOT/'desktop/tests').glob('*.test.cjs')))],['cargo','check','--manifest-path','resources/proxyd-src/proxyd/Cargo.toml','--locked']+(['--offline'] if args.offline else [])]
 commands[2:2]=[['node','--check',str(path)] for path in sorted((ROOT/'desktop/ui').glob('*.js'))]
+commands.insert(0,[sys.executable, str(ROOT/'scripts/test_restart_copool.py')])
 commands.insert(0,[sys.executable, str(ROOT/'scripts/test_build_rust_desktop.py')])
 status=0
 for command in commands:

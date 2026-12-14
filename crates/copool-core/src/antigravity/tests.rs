@@ -780,7 +780,7 @@ async fn import_current_follows_agy_storage_mode_not_cross_account_expiry() {
     for storage in [
         Storage::ItemFirst,
         Storage::Keychain,
-        Storage::File("an SSH session"),
+        Storage::File("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
     ] {
         let file_only = matches!(storage, Storage::File(_));
         for file_later in [false, true] {
@@ -838,7 +838,7 @@ async fn file_only_import_does_not_fall_back_to_another_keyring_account() {
         .set_antigravity_settings(h._dir.path().join("agy/settings.json"));
     h.live.sign_in(&login_of("alice", "access-alice", later()));
     h.app
-        .set_antigravity_storage(Storage::File("an SSH session"));
+        .set_antigravity_storage(Storage::File("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"));
     assert_eq!(
         h.app.import_current(Pool::Antigravity).await.unwrap_err(),
         LOGIN_NOT_FOUND
@@ -940,7 +940,7 @@ async fn an_explicit_import_waits_for_a_slow_keyring_and_leaves_agys_marker_alon
         h.app.antigravity_load().unwrap().accounts[0].document,
         alice
     );
-    assert_eq!(h.app.antigravity_storage().await, Storage::ItemFirst);
+    assert_eq!(h.app.antigravity_storage(), Storage::ItemFirst);
     assert!(!path
         .with_file_name("cache/antigravity-keyring-unavailable")
         .exists());
@@ -1197,7 +1197,7 @@ async fn on_linux_an_item_unreadable_in_the_background_keeps_the_current_login()
         .store(limit + 100, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(current(&h).await, [id("alice")]);
     assert!(!marker.exists());
-    assert_eq!(h.app.antigravity_storage().await, Storage::ItemFirst);
+    assert_eq!(h.app.antigravity_storage(), Storage::ItemFirst);
     // Background reads then leave the item alone for a while.
     h.live
         .read_delay_ms
@@ -1214,10 +1214,7 @@ async fn on_linux_an_item_unreadable_in_the_background_keeps_the_current_login()
     h.live
         .sign_in_as(&login_of("alice", "access-alice", later()), false);
     storage::remember_timeout(&h.app.antigravity_settings_path());
-    assert!(matches!(
-        h.app.antigravity_storage().await,
-        Storage::File(_)
-    ));
+    assert!(matches!(h.app.antigravity_storage(), Storage::File(_)));
     assert_eq!(current(&h).await, [id("bob")]);
     h.app
         .switch_account(Pool::Antigravity, &id("alice"))
@@ -1256,7 +1253,7 @@ fn kept_invalid_files(app: &Application) -> Vec<Vec<u8>> {
 async fn a_switch_replaces_a_login_file_holding_no_login_once_it_keeps_a_copy() {
     const BROKEN: &[u8] = b"{\"token\":";
     for storage in [
-        Storage::File("an SSH session"),
+        Storage::File("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
         Storage::ItemFirst,
         Storage::Keychain,
     ] {
@@ -1283,7 +1280,7 @@ async fn a_switch_replaces_a_login_file_holding_no_login_once_it_keeps_a_copy() 
             .switch_account(Pool::Antigravity, "no-such-account")
             .await
             .is_err());
-        if storage != Storage::File("an SSH session") {
+        if storage != Storage::File("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") {
             h.live
                 .read_failed
                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1330,7 +1327,7 @@ async fn a_switch_replaces_a_login_file_holding_no_login_once_it_keeps_a_copy() 
 
         // The keyring holding a login, the broken file beside it is kept
         // too when replaced.
-        if storage != Storage::File("an SSH session") {
+        if storage != Storage::File("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") {
             fs::write(&path, b"not json").unwrap();
             h.app
                 .switch_account(Pool::Antigravity, &id("alice"))
@@ -1402,7 +1399,7 @@ async fn a_background_switch_leaves_a_login_file_holding_no_login_beside_a_valid
     // replace it (the file is the login it would follow).
     let h = harness(true).await;
     h.app
-        .set_antigravity_storage(Storage::File("an SSH session"));
+        .set_antigravity_storage(Storage::File("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"));
     let id = alice_and_bob(&h).await;
     let path = h.app.antigravity_token_file();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1420,7 +1417,7 @@ async fn a_background_switch_leaves_a_login_file_holding_no_login_beside_a_valid
 async fn where_agy_keeps_to_its_file_the_item_is_neither_read_nor_written() {
     let h = harness(true).await;
     h.app
-        .set_antigravity_storage(Storage::File("an SSH session"));
+        .set_antigravity_storage(Storage::File("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"));
     let id = alice_and_bob(&h).await;
     h.live
         .sign_in_as(&login_of("alice", "access-alice", later()), false);
