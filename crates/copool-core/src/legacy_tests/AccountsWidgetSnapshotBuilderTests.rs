@@ -1,5 +1,5 @@
 use crate::Pool;
-use crate::{models::AccountSummary, widgets::*};
+use crate::{application::AccountOrder, models::AccountSummary, widgets::*};
 fn account(id: &str, current: bool, email: &str, hour: f64, week: f64) -> AccountSummary {
     let mut a = super::account(id, week, hour, current);
     a.email = Some(email.into());
@@ -17,6 +17,7 @@ fn currentAccountBecomesPrimaryCardAndSecondaryUsesNextDisplayAccount() {
             account("b", false, "second@example.com", 35., 45.),
             account("a", true, "current@example.com", 15., 25.),
         ],
+        &[],
         "used",
         Some(0),
         100,
@@ -38,6 +39,7 @@ fn rowsKeepWorkspaceAndAccountLabelsAndExposeWindowSnapshots() {
             account("current", true, "current@example.com", 10., 20.),
             team,
         ],
+        &[],
         "used",
         Some(0),
         100,
@@ -53,6 +55,7 @@ fn resetTimeUsesStableWidgetFormat() {
     let s = build(
         Pool::Codex,
         &[account("current", true, "current@example.com", 12., 34.)],
+        &[],
         "used",
         Some(8 * 3600),
         100,
@@ -66,7 +69,7 @@ fn defaultBuilderLimitsLargeRowsToFourAccounts() {
     let accounts = ["current", "a", "b", "c", "d"]
         .map(|id| account(id, id == "current", &format!("{id}@example.com"), 10., 20.));
     assert_eq!(
-        build(Pool::Codex, &accounts, "used", Some(0), 100)
+        build(Pool::Codex, &accounts, &[], "used", Some(0), 100)
             .rows
             .len(),
         4
@@ -77,6 +80,7 @@ fn snapshotCarriesUsageProgressDisplayMode() {
     let s = build(
         Pool::Codex,
         &[account("current", true, "current@example.com", 12., 34.)],
+        &[],
         "remaining",
         Some(0),
         100,
@@ -101,7 +105,7 @@ fn cardsCarryTheAppsPlanAndWorkspaceTags() {
     provider.source_tag = Some("SUB2API".into());
     let accounts = [max, team, unknown, provider];
     let now = 1_795_392_000; // 2026-11-23
-    let s = build(Pool::Claude, &accounts, "used", Some(0), now);
+    let s = build(Pool::Claude, &accounts, &[], "used", Some(0), now);
     let cards: std::collections::HashMap<_, _> = s
         .current_card
         .iter()
@@ -146,6 +150,7 @@ fn bothPoolsWidgetLeadsWithEachPoolsCurrentAccountThenRanksTheRest() {
     ];
     let s = Widget::All.build(
         &[(Pool::Codex, &codex), (Pool::Claude, &claude)],
+        &AccountOrder::default(),
         "used",
         Some(0),
         100,
@@ -185,6 +190,7 @@ fn everyPoolsWidgetLeadsWithAntigravitysCurrentAccountAfterTheOthers() {
             (Pool::Claude, &claude),
             (Pool::Antigravity, &antigravity),
         ],
+        &AccountOrder::default(),
         "used",
         Some(0),
         100,
@@ -197,7 +203,13 @@ fn everyPoolsWidgetLeadsWithAntigravitysCurrentAccountAfterTheOthers() {
     // Gemini's windows, as the app's collapsed rows.
     assert_eq!(agy.five_hour.used_text, "20%");
     // Its own widget names the pool too.
-    let own = Widget::Antigravity.build(&[(Pool::Antigravity, &antigravity)], "used", Some(0), 100);
+    let own = Widget::Antigravity.build(
+        &[(Pool::Antigravity, &antigravity)],
+        &AccountOrder::default(),
+        "used",
+        Some(0),
+        100,
+    );
     assert_eq!(
         own.current_card.unwrap().pool_label.as_deref(),
         Some("ANTIGRAVITY")
@@ -217,7 +229,13 @@ fn grokHasItsOwnWidgetAndJoinsEveryPoolsWidget() {
     for account in &mut grok {
         account.usage.as_mut().unwrap().five_hour = None;
     }
-    let own = Widget::Grok.build(&[(Pool::Grok, &grok)], "used", Some(0), 100);
+    let own = Widget::Grok.build(
+        &[(Pool::Grok, &grok)],
+        &AccountOrder::default(),
+        "used",
+        Some(0),
+        100,
+    );
     let current = own.current_card.unwrap();
     assert_eq!(current.pool_label.as_deref(), Some("GROK"));
     assert_eq!(current.account_label, "grok");
@@ -241,6 +259,7 @@ fn grokHasItsOwnWidgetAndJoinsEveryPoolsWidget() {
     )];
     let all = Widget::All.build(
         &[(Pool::Codex, &codex), (Pool::Grok, &grok)],
+        &AccountOrder::default(),
         "used",
         Some(0),
         100,
@@ -253,7 +272,13 @@ fn grokHasItsOwnWidgetAndJoinsEveryPoolsWidget() {
     // An allowance lasting a month shows as Codex Free's does.
     let usage = grok[0].usage.as_mut().unwrap();
     usage.one_month = usage.one_week.take();
-    let own = Widget::Grok.build(&[(Pool::Grok, &grok)], "used", Some(0), 100);
+    let own = Widget::Grok.build(
+        &[(Pool::Grok, &grok)],
+        &AccountOrder::default(),
+        "used",
+        Some(0),
+        100,
+    );
     let month = own.current_card.unwrap().one_week;
     assert_eq!(
         (month.title.as_str(), month.used_text.as_str()),
@@ -263,11 +288,17 @@ fn grokHasItsOwnWidgetAndJoinsEveryPoolsWidget() {
 #[test]
 fn bothPoolsWidgetShowsTheOtherPoolWhenOneIsEmpty() {
     let claude = [account("claude", true, "claude@example.com", 10., 20.)];
-    let s = Widget::All.build(&[(Pool::Claude, &claude)], "used", Some(0), 100);
+    let s = Widget::All.build(
+        &[(Pool::Claude, &claude)],
+        &AccountOrder::default(),
+        "used",
+        Some(0),
+        100,
+    );
     assert_eq!(s.current_card.unwrap().id, "claude");
     assert_eq!(s.secondary_card, None);
     assert_eq!(
-        Widget::All.build(&[], "used", Some(0), 100),
+        Widget::All.build(&[], &AccountOrder::default(), "used", Some(0), 100),
         Snapshot::default()
     );
 }
@@ -281,6 +312,7 @@ fn singlePoolWidgetsNameTheirPoolOnEveryCard() {
                 account("spare", false, "spare@example.com", 30., 40.),
             ],
         )],
+        &AccountOrder::default(),
         "used",
         Some(0),
         100,
@@ -295,7 +327,7 @@ fn singlePoolWidgetsNameTheirPoolOnEveryCard() {
 fn aWindowWithoutUsageShowsNoDataRatherThanExhausted() {
     let mut a = account("current", true, "current@example.com", 10., 20.);
     a.usage.as_mut().unwrap().five_hour = None;
-    let s = build(Pool::Codex, &[a], "remaining", Some(0), 100);
+    let s = build(Pool::Codex, &[a], &[], "remaining", Some(0), 100);
     let card = s.current_card.unwrap();
     assert!(!card.five_hour.available);
     assert_eq!(card.five_hour.progress_fraction, 0.);
@@ -310,6 +342,7 @@ fn widgetPercentagesFloorUsedAndCeilRemaining() {
     let s = build(
         Pool::Codex,
         &[account("current", true, "current@example.com", 25.5, 99.9)],
+        &[],
         "remaining",
         Some(0),
         100,
@@ -319,4 +352,90 @@ fn widgetPercentagesFloorUsedAndCeilRemaining() {
     assert_eq!(card.five_hour.remaining_text, "75%");
     assert_eq!(card.one_week.used_text, "99%");
     assert_eq!(card.one_week.remaining_text, "1%");
+}
+#[test]
+fn widgetsFollowTheCardsSavedOrder() {
+    let accounts = [
+        account("current", true, "current@example.com", 90., 90.),
+        account("best", false, "best@example.com", 0., 0.),
+        account("dragged", false, "dragged@example.com", 80., 80.),
+        account("new", false, "new@example.com", 10., 10.),
+    ];
+    let order = AccountOrder {
+        codex: vec![
+            "dragged".into(),
+            "gone".into(),
+            "best".into(),
+            "current".into(),
+        ],
+        ..Default::default()
+    };
+    let ids = |s: Snapshot| -> Vec<String> {
+        s.current_card
+            .iter()
+            .chain(&s.rows)
+            .map(|c| c.id.clone())
+            .collect()
+    };
+    // Saved cards in their order, then those not saved yet, as ranked; the
+    // current card always leads.
+    let own = Widget::Codex.build(&[(Pool::Codex, &accounts)], &order, "used", Some(0), 100);
+    assert_eq!(ids(own), ["current", "dragged", "best", "new"]);
+    // Without a saved order the cards stay ranked.
+    let ranked = Widget::Codex.build(
+        &[(Pool::Codex, &accounts)],
+        &AccountOrder::default(),
+        "used",
+        Some(0),
+        100,
+    );
+    assert_eq!(ids(ranked), ["current", "best", "new", "dragged"]);
+    // Every pool's widget leads with each pool's first card in its order,
+    // then ranks the rest across pools.
+    let claude = [
+        account("claude-a", false, "a@example.com", 0., 0.),
+        account("claude-b", false, "b@example.com", 50., 50.),
+    ];
+    let order = AccountOrder {
+        claude: vec!["claude-b".into()],
+        ..order
+    };
+    let all = Widget::All.build(
+        &[(Pool::Codex, &accounts), (Pool::Claude, &claude)],
+        &order,
+        "used",
+        Some(0),
+        100,
+    );
+    assert_eq!(ids(all), ["current", "claude-b", "best", "claude-a", "new"]);
+}
+#[test]
+fn widgetsKeepASub2apiProvidersCardsTogetherUnderItsKey() {
+    let provider = |id: &str, hour: f64| {
+        let mut a = account(id, false, &format!("{id}@example.com"), hour, hour);
+        a.refresh = Some(crate::models::CardRefreshSummary {
+            key: "sub2api:relay".into(),
+            seconds: 300,
+        });
+        a
+    };
+    let accounts = [
+        account("own", false, "own@example.com", 50., 50.),
+        provider("relay-12", 0.),
+        account("other", false, "other@example.com", 30., 30.),
+        provider("relay-3", 90.),
+    ];
+    let order = AccountOrder {
+        codex: vec!["own".into(), "sub2api:relay".into()],
+        ..Default::default()
+    };
+    let s = Widget::Codex.build(&[(Pool::Codex, &accounts)], &order, "used", Some(0), 100);
+    let ids: Vec<_> = s
+        .current_card
+        .iter()
+        .chain(&s.rows)
+        .map(|c| c.id.as_str())
+        .collect();
+    // In their Sub2api account id order, where the provider was dragged.
+    assert_eq!(ids, ["own", "relay-3", "relay-12", "other"]);
 }

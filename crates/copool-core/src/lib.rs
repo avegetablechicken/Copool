@@ -24,7 +24,7 @@ mod usage;
 #[path = "../../../resources/proxyd-src/src/utils.rs"]
 mod utils;
 pub use application::{
-    AgentSync, AgentSyncOutcome, Application, Paths, Preferences, SmartSwitchOutcome,
+    AccountOrder, AgentSync, AgentSyncOutcome, Application, Paths, Preferences, SmartSwitchOutcome,
     SwitchExecution,
 };
 pub use models::{

@@ -1,4 +1,5 @@
-//! Quota ranking of the cards, their switches and the widgets.
+//! Quota ranking of the cards and their switches, and the cards' order on
+//! the account page, which the widgets follow.
 use crate::models::{AccountSummary, UsageSnapshot};
 /// The card's usage score (`UsageSnapshot::remaining_score`, as the proxies
 /// rank by); 0 without usage.
@@ -12,6 +13,53 @@ pub(crate) fn sort_for_display(accounts: &mut [AccountSummary]) {
             .then_with(|| remaining_score(b).total_cmp(&remaining_score(a)))
             .then(a.added_at.cmp(&b.added_at))
     });
+}
+/// The cards in the account page's order (`providerGroups` and
+/// `orderEntries` in `desktop/ui/presentation.js`), from the pool's list as
+/// ranked by [`sort_for_display`] and its saved order (`AccountOrder`): a
+/// Sub2api provider's cards gathered where its first card stands, in their
+/// Sub2api account id order, under the key `sub2api:<provider>`; the saved
+/// keys first, in that order, then the cards not saved, as ranked; the
+/// current card always first.
+pub(crate) fn in_card_order(
+    accounts: Vec<AccountSummary>,
+    order: &[String],
+) -> Vec<AccountSummary> {
+    fn key(a: &AccountSummary) -> &str {
+        a.refresh
+            .as_ref()
+            .map(|r| r.key.as_str())
+            .filter(|k| k.starts_with("sub2api:"))
+            .unwrap_or(&a.id)
+    }
+    // The number ending a Sub2api card's id, as the page reads it.
+    fn sub2api_id(a: &AccountSummary) -> u64 {
+        a.id.rsplit_once('-')
+            .map(|(_, n)| n)
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    }
+    let mut entries: Vec<(String, Vec<AccountSummary>)> = vec![];
+    for account in accounts {
+        let k = key(&account).to_owned();
+        match entries.iter_mut().find(|(e, _)| *e == k) {
+            Some((_, group)) => group.push(account),
+            None => entries.push((k, vec![account])),
+        }
+    }
+    for (_, group) in &mut entries {
+        group.sort_by_key(sub2api_id);
+    }
+    // A key saved twice stands where it was saved last, as in the page.
+    let rank: std::collections::HashMap<&str, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (k.as_str(), i))
+        .collect();
+    entries.sort_by_key(|(k, _)| rank.get(k.as_str()).copied().unwrap_or(usize::MAX));
+    entries.sort_by_key(|(_, group)| !group.iter().any(|a| a.is_current));
+    entries.into_iter().flat_map(|(_, group)| group).collect()
 }
 pub(crate) fn best(accounts: &[AccountSummary]) -> Option<&AccountSummary> {
     accounts

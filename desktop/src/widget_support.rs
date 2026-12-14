@@ -44,7 +44,13 @@ pub async fn publish(app: &Arc<Application>) -> Result<(), String> {
         let Some(shown) = shown else {
             continue;
         };
-        let snapshot = widget.build(&shown, &preferences.usage_display, None, now);
+        let snapshot = widget.build(
+            &shown,
+            &preferences.account_order,
+            &preferences.usage_display,
+            None,
+            now,
+        );
         if let Err(error) = publish_widget(app, widget, &snapshot) {
             errors.push(error);
         }

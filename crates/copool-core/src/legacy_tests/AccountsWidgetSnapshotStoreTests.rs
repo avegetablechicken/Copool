@@ -22,6 +22,7 @@ fn testSaveWritesSnapshotToExplicitURL() {
     let s = build(
         Pool::Codex,
         &[super::account("current", 30., 20., true)],
+        &[],
         "remaining",
         Some(0),
         1,
@@ -36,6 +37,7 @@ fn testWriterUsesExplicitUsageProgressDisplayModeOverride() {
     let path = dir.path().join("accounts-widget.json");
     let s = Widget::Codex.build(
         &[(Pool::Codex, &[super::account("current", 40., 25., true)])],
+        &Default::default(),
         "remaining",
         Some(0),
         1,
@@ -51,6 +53,7 @@ fn testWriterReloadsCurrentWidgetKindAfterSave() {
     let s = build(
         Pool::Claude,
         &[super::account("current", 40., 25., true)],
+        &[],
         "used",
         Some(0),
         1,

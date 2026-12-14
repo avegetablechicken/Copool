@@ -210,6 +210,7 @@ fn preferences(app: State<'_, App>) -> Result<Preferences, String> {
 async fn save_preferences(
     handle: tauri::AppHandle,
     app: State<'_, App>,
+    widgets: State<'_, WidgetUpdates>,
     value: Preferences,
 ) -> Result<(), String> {
     let old = app.preferences()?;
@@ -219,6 +220,10 @@ async fn save_preferences(
     // then stays as it was. One that cannot be changed takes the saved
     // choice back.
     app.save_preferences(value.clone()).await?;
+    // The widgets follow the cards' order and show usage as the app does.
+    if old.account_order != value.account_order || old.usage_display != value.usage_display {
+        let _ = widgets.0.try_send(());
+    }
     if old.launch_at_startup != launch {
         if let Err(error) = set_launch_at_startup(launch) {
             let _ = app
@@ -548,6 +553,9 @@ async fn tunnel_action(
     }
     Ok(tunnel.status(&app.paths.data_dir))
 }
+/// Asks for the widgets to be published again, as a change to the accounts
+/// does.
+struct WidgetUpdates(tokio::sync::mpsc::Sender<()>);
 #[derive(Default)]
 struct WorkspaceRefreshState(tokio::sync::Mutex<Option<(String, tokio::task::AbortHandle)>>);
 #[tauri::command]
@@ -661,6 +669,7 @@ fn main() {
                 }
             });
             let _ = widget_tx.try_send(());
+            app.manage(WidgetUpdates(widget_tx.clone()));
             service.on_change(Arc::new(move || {
                 let _ = handle.emit("copool-changed", ());
                 let _ = widget_tx.try_send(());

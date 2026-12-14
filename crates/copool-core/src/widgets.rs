@@ -1,10 +1,11 @@
 //! Portable widget snapshot format. WidgetKit presentation/reload is a host adapter.
 use crate::{
+    application::AccountOrder,
     models::{AccountSummary, PlanTags, UsageWindow},
     persistence::write_json,
     plan_tags,
     pool::Pool,
-    ranking::{remaining_score, sort_for_display},
+    ranking::{in_card_order, remaining_score, sort_for_display},
 };
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
@@ -66,11 +67,12 @@ impl Widget {
             Self::All => &Pool::ALL,
         }
     }
-    /// The widget's snapshot from the accounts of its pools; a pool not
-    /// given has none.
+    /// The widget's snapshot from the accounts of its pools, in the order
+    /// of their cards; a pool not given has none.
     pub fn build(
         self,
         pools: &[(Pool, &[AccountSummary])],
+        order: &AccountOrder,
         mode: &str,
         offset_seconds: Option<i32>,
         now: i64,
@@ -85,11 +87,18 @@ impl Widget {
         match self {
             Self::All => {
                 let pools: Vec<_> = Pool::ALL.iter().map(|&p| (p, accounts(p))).collect();
-                build_all(&pools, mode, offset_seconds, now)
+                build_all(&pools, order, mode, offset_seconds, now)
             }
             single => {
                 let pool = single.pools()[0];
-                build(pool, accounts(pool), mode, offset_seconds, now)
+                build(
+                    pool,
+                    accounts(pool),
+                    order.of(pool),
+                    mode,
+                    offset_seconds,
+                    now,
+                )
             }
         }
     }
@@ -241,25 +250,34 @@ fn snapshot(cards: Vec<CardSnapshot>, mode: &str, now: i64) -> Snapshot {
         rows,
     }
 }
+/// A pool's cards in the account page's order: ranked as the pool lists
+/// them, then as they were dragged into (`order`, the pool's saved keys).
+fn in_page_order(accounts: &[AccountSummary], order: &[String]) -> Vec<AccountSummary> {
+    let mut accounts = accounts.to_vec();
+    sort_for_display(&mut accounts);
+    in_card_order(accounts, order)
+}
 pub fn build(
     pool: Pool,
     accounts: &[AccountSummary],
+    order: &[String],
     mode: &str,
     offset_seconds: Option<i32>,
     now: i64,
 ) -> Snapshot {
-    let mut accounts = accounts.to_vec();
-    sort_for_display(&mut accounts);
-    let cards = accounts
+    let cards = in_page_order(accounts, order)
         .iter()
         .map(|a| card(pool, a, offset_seconds, now))
         .collect();
     snapshot(cards, mode, now)
 }
-/// Every pool: each pool's first card (its current account) leads, in the
-/// pools' order, then the other accounts by remaining quota.
+/// Every pool: each pool's first card in its page's order (its current
+/// account) leads, in the pools' order, then the other cards by remaining
+/// quota, which has no order across pools to follow; cards with the same
+/// keep their pool's and page's order.
 pub fn build_all(
     pools: &[(Pool, &[AccountSummary])],
+    order: &AccountOrder,
     mode: &str,
     offset_seconds: Option<i32>,
     now: i64,
@@ -267,17 +285,13 @@ pub fn build_all(
     let mut leading = vec![];
     let mut others = vec![];
     for &(pool, accounts) in pools {
-        let mut accounts = accounts.to_vec();
-        sort_for_display(&mut accounts);
-        let mut accounts = accounts.into_iter().map(|a| (pool, a));
+        let mut accounts = in_page_order(accounts, order.of(pool))
+            .into_iter()
+            .map(|a| (pool, a));
         leading.extend(accounts.next());
         others.extend(accounts);
     }
-    others.sort_by(|(_, a), (_, b)| {
-        remaining_score(b)
-            .total_cmp(&remaining_score(a))
-            .then(a.added_at.cmp(&b.added_at))
-    });
+    others.sort_by(|(_, a), (_, b)| remaining_score(b).total_cmp(&remaining_score(a)));
     let cards = leading
         .into_iter()
         .chain(others)

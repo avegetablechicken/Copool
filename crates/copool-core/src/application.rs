@@ -87,6 +87,17 @@ pub struct AccountOrder {
     pub antigravity: Vec<String>,
     pub grok: Vec<String>,
 }
+impl AccountOrder {
+    /// The pool's saved card keys.
+    pub fn of(&self, pool: Pool) -> &[String] {
+        match pool {
+            Pool::Codex => &self.codex,
+            Pool::Claude => &self.claude,
+            Pool::Antigravity => &self.antigravity,
+            Pool::Grok => &self.grok,
+        }
+    }
+}
 /// A third-party agent's sync: whether a switch hands it the login
 /// switched to, and in which pools.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
