@@ -2302,19 +2302,8 @@ async fn local_codex_version() -> &'static str {
     static VERSION: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
     VERSION
         .get_or_init(|| async {
-            let mut command =
-                tokio::process::Command::from(crate::utils::new_resolved_command("codex"));
-            #[cfg(windows)]
-            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-            let probe = command.arg("--version").kill_on_drop(true).output();
-            let output = tokio::time::timeout(std::time::Duration::from_secs(2), probe)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .filter(|out| out.status.success());
-            let stdout = output
-                .as_ref()
-                .and_then(|out| std::str::from_utf8(&out.stdout).ok());
+            let output = crate::client_versions::probe("codex").await;
+            let stdout = output.as_ref().map(|(_, text)| text.as_str());
             codex_version_or_default(stdout).to_owned()
         })
         .await

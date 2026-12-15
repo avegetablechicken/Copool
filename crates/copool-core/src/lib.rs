@@ -8,6 +8,8 @@ mod application;
 mod auth;
 #[path = "../../../resources/proxyd-src/src/claude_api.rs"]
 mod claude_api;
+#[path = "../../../resources/proxyd-src/src/client_versions.rs"]
+mod client_versions;
 #[path = "../../../resources/proxyd-src/src/models.rs"]
 mod models;
 mod persistence;

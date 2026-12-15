@@ -17,8 +17,12 @@ const TOKEN_PATH: &str = "/oauth2/token";
 /// cloud conversations and workspaces refuse the login.
 const SCOPES: &str = "openid profile email offline_access grok-cli:access api:access \
 conversations:read conversations:write workspaces:read workspaces:write";
-/// The Grok Build release whose requests Copool's resemble.
-pub(crate) const CLIENT_VERSION: &str = "1.0.92";
+pub(super) async fn client_version() -> &'static str {
+    static VERSION: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+    VERSION
+        .get_or_init(|| crate::client_versions::cli("grok", "1.0.112"))
+        .await
+}
 const ONE_WEEK: i64 = 7 * 24 * 60 * 60;
 const ONE_DAY: i64 = 24 * 60 * 60;
 
@@ -44,9 +48,9 @@ pub(crate) trait Network: Send + Sync {
 }
 
 pub(crate) struct Http;
-fn client(proxy: &str) -> Result<reqwest::Client, String> {
+async fn client(proxy: &str) -> Result<reqwest::Client, String> {
     crate::utils::with_account_proxy(reqwest::Client::builder(), proxy)?
-        .user_agent(format!("grok-cli/{CLIENT_VERSION}"))
+        .user_agent(format!("grok-cli/{}", client_version().await))
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| e.to_string())
@@ -59,11 +63,12 @@ async fn reply(response: reqwest::Response) -> Result<Reply, String> {
 impl Network for Http {
     fn api<'a>(&'a self, path: &'a str, token: &'a str, proxy: &'a str) -> Response<'a, Reply> {
         Box::pin(async move {
-            let response = client(proxy)?
+            let response = client(proxy)
+                .await?
                 .get(format!("{API_BASE}{path}"))
                 .bearer_auth(token)
                 .header("Accept", "application/json")
-                .header("x-grok-client-version", CLIENT_VERSION)
+                .header("x-grok-client-version", client_version().await)
                 .send()
                 .await
                 .map_err(|e| crate::usage::format_reqwest_error(&e))?;
@@ -72,7 +77,8 @@ impl Network for Http {
     }
     fn renew<'a>(&'a self, refresh_token: &'a str, proxy: &'a str) -> Response<'a, Reply> {
         Box::pin(async move {
-            let response = client(proxy)?
+            let response = client(proxy)
+                .await?
                 .post(format!("{ISSUER}{TOKEN_PATH}"))
                 .form(&[
                     ("grant_type", "refresh_token"),
@@ -126,7 +132,8 @@ pub(crate) fn sign_in_url(redirect: &str, challenge: &str, state: &str) -> Strin
 /// Exchanges a sign-in's code for its tokens, through the system proxy as
 /// the other sign-ins.
 pub(crate) async fn exchange(code: &str, verifier: &str, redirect: &str) -> Result<Value, String> {
-    let response = client("")?
+    let response = client("")
+        .await?
         .post(format!("{ISSUER}{TOKEN_PATH}"))
         .form(&[
             ("grant_type", "authorization_code"),

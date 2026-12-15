@@ -706,6 +706,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "memchr",
  "reqwest 0.12.28",
  "rusqlite",
  "secret-service",

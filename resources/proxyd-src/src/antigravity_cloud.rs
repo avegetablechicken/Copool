@@ -354,7 +354,7 @@ pub(crate) async fn fetch_usage(
             QUOTA_SUMMARY_PATH,
             token,
             project.map_or_else(empty, |project| json!({"project": project})),
-            &crate::proxy_service::antigravity::cli_agent(),
+            &crate::proxy_service::antigravity::cli_agent().await,
             proxy,
         )
         .await

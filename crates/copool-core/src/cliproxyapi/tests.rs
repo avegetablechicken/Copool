@@ -337,8 +337,9 @@ async fn an_idle_codex_plus_window_is_confirmed_and_its_placeholder_reset_droppe
 #[tokio::test]
 async fn claude_usage_retries_a_refused_agent_and_keeps_the_server_clock() {
     let files = json!([credential("claude", "aaaa", json!({}))]);
-    let upstream: Upstream = Arc::new(|request| {
-        if header(request, "User-Agent") == crate::claude_api::USAGE_USER_AGENT {
+    let agent = crate::claude_api::usage_user_agent().await;
+    let upstream: Upstream = Arc::new(move |request| {
+        if header(request, "User-Agent") == agent {
             return (429, json!({}), json!({"error": {"message": "slow down"}}));
         }
         (

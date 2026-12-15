@@ -211,7 +211,7 @@ pub(super) async fn forward(
                 .to_owned()
         }
     };
-    let cli_ua = cli_agent();
+    let cli_ua = cli_agent().await;
     let cached = {
         let mut catalog = context.antigravity_models.lock().await;
         catalog.retain(|_, (since, _)| since.elapsed() < Duration::from_secs(300));
@@ -296,14 +296,6 @@ fn unwrap_stream(mut upstream: reqwest::Response) -> Response<Body> {
         .unwrap()
 }
 
-/// The Antigravity version Copool's quota/account requests name.
-const CLIENT_VERSION: &str = "3.0.0";
-/// The Antigravity CLI version and changelist Copool's proxy requests name.
-/// Cloud Code gates newer CLI models (such as Gemini 4 Neon) behind the
-/// `antigravity/cli/<version> (aidev_client; ...)` User-Agent used by `agy`.
-const CLI_VERSION: &str = "1.5.12";
-const CLI_CL: &str = "1024904911";
-
 fn go_platform() -> (&'static str, &'static str) {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
@@ -323,15 +315,19 @@ fn go_platform() -> (&'static str, &'static str) {
 /// the desktop client can omit Gemini even with a version (2026-12-01).
 pub(crate) fn agent() -> String {
     let (os, arch) = go_platform();
-    format!("antigravity/{CLIENT_VERSION} {os}/{arch}")
+    format!(
+        "antigravity/{} {os}/{arch}",
+        crate::client_versions::antigravity()
+    )
 }
 
 /// Antigravity CLI's agent for Cloud Code quota, model catalog and generation
-/// calls, matching `agy` 1.5.12's `codeassistclient.userAgent` format.
-pub(crate) fn cli_agent() -> String {
+/// calls, matching `agy`'s `codeassistclient.userAgent` format.
+pub(crate) async fn cli_agent() -> String {
+    let (version, cl) = crate::client_versions::agy().await;
     let (os, arch) = go_platform();
     format!(
-        "antigravity/cli/{CLI_VERSION} (aidev_client; os_type={os}; arch={arch}; cl={CLI_CL}; auth_method=consumer)"
+        "antigravity/cli/{version} (aidev_client; os_type={os}; arch={arch}; cl={cl}; auth_method=consumer)"
     )
 }
 

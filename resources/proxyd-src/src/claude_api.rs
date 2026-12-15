@@ -27,7 +27,15 @@ pub(crate) const USER_AGENT: &str = "claude-code/2.1.69";
 // The banked resets are returned only to Claude Code 2.1.280 or later, by its
 // User-Agent; others read `eligible: false` with the rest of the usage intact.
 // 2.1.322 also understands Fable grants and their weekly-refund flag.
-pub(crate) const USAGE_USER_AGENT: &str = "claude-cli/2.1.322 (external, cli)";
+pub(crate) async fn usage_user_agent() -> &'static str {
+    static AGENT: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+    AGENT
+        .get_or_init(|| async {
+            let version = crate::client_versions::cli("claude", "2.1.340").await;
+            format!("claude-cli/{version} (external, cli)")
+        })
+        .await
+}
 
 pub(crate) const SIGN_IN_EXPIRED: &str = "error.accounts.sign_in_expired";
 
@@ -470,7 +478,7 @@ pub(crate) async fn fetch_usage(
     proxy: &str,
 ) -> Result<(UsageSnapshot, Value)> {
     let token = text(&oauth["accessToken"]).ok_or(SIGN_IN_EXPIRED)?;
-    let mut response = request_usage(api, &token, USAGE_USER_AGENT, proxy).await?;
+    let mut response = request_usage(api, &token, usage_user_agent().await, proxy).await?;
     if response.0 == 429 {
         response = request_usage(api, &token, USER_AGENT, proxy).await?;
     }

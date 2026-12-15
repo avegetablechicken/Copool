@@ -1,7 +1,7 @@
 //! The Grok pool's CLIProxyAPI credentials: their usage, asked of Grok as
 //! Grok Build asks (`fetch_usage`, the pool's own request and reading), the
 //! credential's token put in by CLIProxyAPI.
-use super::api::{Network, Reply, API_BASE, CLIENT_VERSION, SETTINGS_PATH};
+use super::api::{client_version, Network, Reply, API_BASE, SETTINGS_PATH};
 use crate::{
     claude_api::SIGN_IN_EXPIRED,
     cliproxyapi::{Relay, TOKEN},
@@ -19,11 +19,12 @@ impl Network for Relayed<'_> {
     fn api<'a>(&'a self, path: &'a str, token: &'a str, _proxy: &'a str) -> Response<'a, Reply> {
         Box::pin(async move {
             let bearer = format!("Bearer {token}");
-            let agent = format!("grok-cli/{CLIENT_VERSION}");
+            let version = client_version().await;
+            let agent = format!("grok-cli/{version}");
             let headers = [
                 ("Authorization", bearer.as_str()),
                 ("Accept", "application/json"),
-                ("x-grok-client-version", CLIENT_VERSION),
+                ("x-grok-client-version", version),
                 ("User-Agent", agent.as_str()),
             ];
             let reply = self

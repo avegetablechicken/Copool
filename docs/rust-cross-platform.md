@@ -1,5 +1,7 @@
 # Rust 跨平台版本
 
+2026-12-15（上游客户端版本探测）：Claude 的 CLI 用量请求和问候、Grok 的直连与中转请求、Antigravity 的额度与代理请求优先使用本机安装版本。CLI 探测限时 2 秒，结果按进程缓存。Claude 保留限流兼容请求的 `claude-code/2.1.69`。无法探测时，Claude CLI 使用 `2.1.340`，Grok 使用 `1.0.112`，Antigravity 桌面端使用 `3.0.0`。agy 的版本和构建号来自同一可执行文件，任一缺失时整对回退到 `1.5.30` 和 `1042669935`。macOS 已验证本机探测、临时安装和模拟请求，独立 daemon 编译及两种 Linux musl 归档校验通过。未验证真实上游和 Windows、Linux 实机行为。
+
 2026-12-15（Codex 代理版本）：模型列表和请求转发优先使用显式 `Version`，其次识别 `codex-tui/` 和 `codex_*/` 的版本。缺少版本时和发送问候时，在代理所在机器运行 `codex --version`，失败、输出无效或超过 2 秒时使用 `0.177.4`。探测结果按进程缓存，升级 CLI 后重启对应进程可重新探测。macOS 上版本解析、模拟上游及独立 daemon 编译检查通过，两种 Linux musl 归档已更新并校验。未在 Windows 或 Linux 实机验证。
 
 2026-12-14（桌面应用不按 SSH 会话切分凭据存储）：Copool 是桌面应用，不应因进程环境残留 `SSH_TTY` / `SSH_CLIENT` / `SSH_CONNECTION` 而退回只写文件的 SSH 模式。`antigravity/storage.rs` 移除 Linux 与 macOS 对上述 SSH 变量的判定（同时移除 macOS `security::available_over_ssh` 探测），Linux 仍保留无 D-Bus 会话总线、容器、WSL、显式 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` 与 `agy` 超时标记，macOS 仅在显式设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` 时切到只用文件；其余上游（Codex / Claude / Grok）本就没有 SSH 会话判定。`scripts/restart_copool.py` 在 Linux 切入桌面会话启动 Copool 时同时剔除 `SSH_CLIENT` / `SSH_CONNECTION` / `SSH_TTY`（保留 `SSH_AUTH_SOCK`），避免从 SSH 终端重启桌面 Copool 时将 SSH 终端变量带入桌面进程。Ubuntu 20.04 上 `tauri-native python3 scripts/test_rust.py --offline` 全量通过（脚本测试 5 项、核心 856 项通过且 1 项忽略、桌面端 11 项、前端 284 项、`cargo fmt --check` 及独立 `proxyd` 检查通过）；macOS / Windows 未在原生系统复测。

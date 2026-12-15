@@ -1,7 +1,7 @@
 //! The Claude pool's CLIProxyAPI credentials: their usage, asked of
 //! Anthropic as Claude Code asks, and read as the pool reads its own.
 use crate::{
-    claude_api::{self, OAUTH_BETA, USAGE_USER_AGENT, USER_AGENT},
+    claude_api::{self, usage_user_agent, OAUTH_BETA, USER_AGENT},
     cliproxyapi::{Relay, TOKEN},
     models::UsageSnapshot,
     utils::now_unix_seconds,
@@ -21,7 +21,7 @@ pub(crate) async fn usage(relay: &Relay<'_>) -> Result<UsageSnapshot, String> {
         async move { relay.send("GET", &url, &headers, None).await }
     };
     // As `claude-cli/…`, else as `claude-code/…` when that agent is refused.
-    let mut reply = ask(USAGE_USER_AGENT).await?;
+    let mut reply = ask(usage_user_agent().await).await?;
     if reply.status == 429 {
         reply = ask(USER_AGENT).await?;
     }

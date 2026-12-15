@@ -185,9 +185,9 @@ impl Network for Fake {
             .per_model_gemini
             .load(std::sync::atomic::Ordering::Relaxed);
         let assist_down = self.assist_down.load(std::sync::atomic::Ordering::Relaxed);
-        let quota_client = agent == crate::proxy_service::antigravity::cli_agent();
         let agent = agent.to_owned();
         Box::pin(async move {
+            let quota_client = agent == crate::proxy_service::antigravity::cli_agent().await;
             if token.starts_with("expired") {
                 return Ok((401, json!({"error": {"message": "expired"}})));
             }
@@ -506,7 +506,7 @@ async fn an_imported_login_waits_then_shows_its_quota_name_and_plan() {
             format!(
                 "{} access-alice {} socks5://127.0.0.1:7",
                 api::QUOTA_SUMMARY_PATH,
-                crate::proxy_service::antigravity::cli_agent()
+                crate::proxy_service::antigravity::cli_agent().await
             ),
             "identity access-alice".into(),
         ]
@@ -1925,12 +1925,12 @@ async fn a_hi_uses_cli_models_and_generation_but_desktop_project_discovery() {
         (
             &calls[1],
             api::FETCH_MODELS_PATH,
-            crate::proxy_service::antigravity::cli_agent(),
+            crate::proxy_service::antigravity::cli_agent().await,
         ),
         (
             &calls[2],
             api::GENERATE_PATH,
-            crate::proxy_service::antigravity::cli_agent(),
+            crate::proxy_service::antigravity::cli_agent().await,
         ),
     ] {
         assert_eq!(call, &format!("{path} access {agent} "));
@@ -2906,7 +2906,7 @@ async fn agy_proxy_fails_over_and_unwraps_cloud_code_streams() {
                 assert!(req.headers().get("x-goog-api-key").is_none());
                 assert_eq!(
                     req.headers()["user-agent"],
-                    crate::proxy_service::antigravity::cli_agent()
+                    crate::proxy_service::antigravity::cli_agent().await
                 );
                 if req.uri().path() == api::FETCH_MODELS_PATH {
                     let bytes = axum::body::to_bytes(req.into_body(), 1024).await.unwrap();

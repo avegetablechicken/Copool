@@ -1171,7 +1171,7 @@ pub(crate) async fn cloud_hello(
     only: Option<bool>,
 ) -> Result<Hello> {
     let desktop_agent = api::agent();
-    let cli_agent = crate::proxy_service::antigravity::cli_agent();
+    let cli_agent = crate::proxy_service::antigravity::cli_agent().await;
     // Gemini agent models are gated on the CLI client, for both discovery
     // and generation. Project discovery still requires the desktop client.
     let call = |path: &'static str, body: Value| {

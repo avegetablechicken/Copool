@@ -336,24 +336,30 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_agent_names_a_versioned_antigravity_on_this_system() {
+    #[tokio::test]
+    async fn the_agent_names_a_versioned_antigravity_on_this_system() {
+        let desktop = crate::client_versions::antigravity();
+        let (version, cl) = crate::client_versions::agy().await;
         let agent = agent();
-        assert!(agent.starts_with("antigravity/3.0.0 "), "{agent}");
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        assert_eq!(agent, "antigravity/3.0.0 darwin/arm64");
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        assert_eq!(agent, "antigravity/3.0.0 windows/amd64");
-
-        let cli = crate::proxy_service::antigravity::cli_agent();
         assert!(
-            cli.starts_with("antigravity/cli/1.5.12 (aidev_client; "),
+            agent.starts_with(&format!("antigravity/{desktop} ")),
+            "{agent}"
+        );
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        assert_eq!(agent, format!("antigravity/{desktop} darwin/arm64"));
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        assert_eq!(agent, format!("antigravity/{desktop} windows/amd64"));
+
+        let cli = crate::proxy_service::antigravity::cli_agent().await;
+        assert!(
+            cli.starts_with(&format!("antigravity/cli/{version} (aidev_client; "))
+                && cli.ends_with(&format!("cl={cl}; auth_method=consumer)")),
             "{cli}"
         );
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         assert_eq!(
             cli,
-            "antigravity/cli/1.5.12 (aidev_client; os_type=darwin; arch=arm64; cl=1024904911; auth_method=consumer)"
+            format!("antigravity/cli/{version} (aidev_client; os_type=darwin; arch=arm64; cl={cl}; auth_method=consumer)")
         );
     }
 

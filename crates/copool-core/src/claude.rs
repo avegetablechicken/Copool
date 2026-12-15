@@ -5,8 +5,8 @@ use crate::login_store::{Account, Asked, LoginPool, Logins, Origin, RenewalLock}
 use crate::{
     application::{Application, SwitchExecution},
     claude_api::{
-        number, reset_at, text, usage_snapshot, UsageResponse, API_ROOT, SIGN_IN_EXPIRED,
-        TOKEN_REFRESH_RATE_LIMITED, USAGE_USER_AGENT, USER_AGENT,
+        number, reset_at, text, usage_snapshot, usage_user_agent, UsageResponse, API_ROOT,
+        SIGN_IN_EXPIRED, TOKEN_REFRESH_RATE_LIMITED, USER_AGENT,
     },
     models::{AccountSummary, Renewal, UsageSnapshot},
     persistence::write_json,
@@ -2251,7 +2251,10 @@ impl Application {
         } else {
             0
         };
-        match network.usage(api, token, USAGE_USER_AGENT, proxy).await {
+        match network
+            .usage(api, token, usage_user_agent().await, proxy)
+            .await
+        {
             Ok(supplemental) if (200..=299).contains(&supplemental.0) => {
                 let mut paused = self.claude.usage_agent_retry_at.lock().unwrap();
                 if backoff {

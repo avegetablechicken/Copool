@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -18,7 +19,20 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 OFFICIAL = "https://api.anthropic.com"
 COPORT = "http://127.0.0.1:8787/anthropic"
 USAGE = "/api/oauth/usage?cedar_ember=1"
-AGENTS = {"legacy": "claude-code/2.1.69", "cli": "claude-cli/2.1.322 (external, cli)"}
+
+def cli_version():
+    program = shutil.which("claude") or Path.home() / ".local/bin/claude"
+    try:
+        result = subprocess.run([program, "--version"], capture_output=True, timeout=2, check=True)
+        match = re.match(rb"^v?(\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?)(?:\s|$)", result.stdout.strip())
+        if match:
+            return match[1].decode("ascii")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "2.1.340"
+
+
+AGENTS = {"legacy": "claude-code/2.1.69", "cli": f"claude-cli/{cli_version()} (external, cli)"}
 
 
 def keychain_login(directory):

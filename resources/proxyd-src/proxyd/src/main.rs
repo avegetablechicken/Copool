@@ -28,6 +28,8 @@ mod store;
 mod usage;
 #[path = "../../src/utils.rs"]
 mod utils;
+#[path = "../../src/client_versions.rs"]
+mod client_versions;
 
 fn main() {
     if let Err(error) = proxy_daemon::run_cli_from_env() {

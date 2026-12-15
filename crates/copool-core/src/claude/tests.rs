@@ -289,7 +289,10 @@ async fn supplemental_no_grant_confirms_zero_across_later_surface_responses() {
     let next = stored().usage.unwrap();
     assert_eq!(next.remaining_reset_count, Some(0));
     assert_eq!(next.resets_last_confirmed_at, Some(first.fetched_at));
-    assert_eq!(agents(&fake), [USER_AGENT, USAGE_USER_AGENT, USER_AGENT]);
+    assert_eq!(
+        agents(&fake),
+        [USER_AGENT, usage_user_agent().await, USER_AGENT]
+    );
 }
 
 #[test]
@@ -1737,7 +1740,7 @@ async fn fallback_updates_windows_and_keeps_resets_until_confirmed_again() {
         app.claude.usage_agent_retry_at.lock().unwrap()[&id].rate_limits,
         0
     );
-    let (cli, code) = (USAGE_USER_AGENT, USER_AGENT);
+    let (cli, code) = (usage_user_agent().await, USER_AGENT);
     assert_eq!(agents(&fake), [code, code, cli, code, code, cli, code, cli]);
 
     // Turning the card's backoff off stops pausing the supplemental CLI agent.
@@ -1969,7 +1972,7 @@ async fn a_refusal_does_not_affect_another_account_on_the_same_proxy() {
     app.save_account_proxy(Pool::Claude, &id("bob"), "http://127.0.0.1:7001")
         .await
         .unwrap();
-    let (cli, code) = (USAGE_USER_AGENT, USER_AGENT);
+    let (cli, code) = (usage_user_agent().await, USER_AGENT);
     app.claude.usage_agent_retry_at.lock().unwrap().clear();
     let start = agents(&fake).len();
     fake.usage.lock().unwrap().extend([
@@ -2031,7 +2034,10 @@ async fn the_usage_retry_after_a_renewal_falls_back_as_well() {
         .push((200, json!({"five_hour":{"utilization":10}})));
     fake.usage.lock().unwrap().push((429, Value::Null));
     app.refresh_usage(Pool::Claude, &id).await.unwrap();
-    assert_eq!(agents(&fake), [USER_AGENT, USER_AGENT, USAGE_USER_AGENT]);
+    assert_eq!(
+        agents(&fake),
+        [USER_AGENT, USER_AGENT, usage_user_agent().await]
+    );
     assert_eq!(
         usages(&fake),
         ["alice-access", "fresh-access", "fresh-access"]
@@ -4140,7 +4146,7 @@ async fn a_hi_is_said_as_claude_code_in_a_terminal_session() {
     assert_eq!(status, 200);
     let (headers, body) = seen.lock().unwrap().take().unwrap();
     let header = |name: &str| headers.get(name).unwrap().to_str().unwrap().to_owned();
-    assert_eq!(header("user-agent"), api::INTERACTIVE_USER_AGENT);
+    assert_eq!(header("user-agent"), usage_user_agent().await);
     assert_eq!(header("x-app"), "cli");
     assert_eq!(header("authorization"), "Bearer token");
     let user: Value = serde_json::from_str(body["metadata"]["user_id"].as_str().unwrap()).unwrap();

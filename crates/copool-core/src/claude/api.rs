@@ -10,10 +10,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 const PROFILE_PATH: &str = "/api/oauth/profile";
-/// Claude Code 2.1.300 in a terminal session. A headless or background
-/// entrypoint (`sdk-cli`, `cli-bg`) is reportedly counted apart from the
-/// five-hour window.
-pub(super) const INTERACTIVE_USER_AGENT: &str = "claude-cli/2.1.300 (external, cli)";
 pub(crate) trait Network: Send + Sync {
     /// The HTTP status and body of the OAuth usage endpoint, with the seconds
     /// of a `Retry-After` header.
@@ -115,7 +111,10 @@ impl Network for Http {
             let response = client(proxy)?
                 .post(url)
                 .bearer_auth(token.trim())
-                .header(reqwest::header::USER_AGENT, INTERACTIVE_USER_AGENT)
+                .header(
+                    reqwest::header::USER_AGENT,
+                    crate::claude_api::usage_user_agent().await,
+                )
                 .header("Accept", "application/json")
                 .header("anthropic-beta", "claude-code-20250219,oauth-2025-04-20")
                 .header("anthropic-version", "2023-06-01")
