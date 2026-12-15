@@ -55,10 +55,7 @@ const DEFAULT_PROXY_REQUEST_BODY_LIMIT_MIB: usize = 8;
 const DEFAULT_PROXY_REQUEST_BODY_LIMIT_BYTES: usize =
     DEFAULT_PROXY_REQUEST_BODY_LIMIT_MIB * 1024 * 1024;
 const PROXY_REQUEST_BODY_LIMIT_MIB_ENV_VAR: &str = "CODEX_TOOLS_PROXY_MAX_BODY_MIB";
-// OpenAI documents 0.144.0 as the minimum Codex CLI for GPT-5.6 (including Luna).
-// https://help.openai.com/en/articles/20001354-gpt-6-and-other-models-in-chatgpt
-const CODEX_CLIENT_VERSION: &str = "0.144.0";
-const CODEX_USER_AGENT: &str = "codex_cli_rs/0.144.0";
+const FALLBACK_CODEX_VERSION: &str = "0.177.4";
 const UNSUPPORTED_RESPONSES_FORWARDING_KEYS: &[&str] = &[
     "prompt_cache_key",
     "prompt_cache_retention",
@@ -622,14 +619,14 @@ async fn models_handler(
 /// The model list for the client's version: the one fetched within the
 /// last minutes, else the upstream's now, else the last the upstream gave.
 async fn listed_models(context: &ProxyContext, headers: &HeaderMap) -> Result<Vec<String>, String> {
-    let (user_agent, version) = codex_client(headers);
+    let (user_agent, version) = codex_client(headers).await;
     let mut cached = context.models.lock().await;
     if let Some(models) = cached.as_ref().filter(|m| {
         m.client_version == version && now_unix_seconds() - m.fetched_at < MODELS_TTL_SECONDS
     }) {
         return Ok(models.ids.clone());
     }
-    match fetch_upstream_models(context, user_agent, version).await {
+    match fetch_upstream_models(context, &user_agent, version).await {
         Ok(ids) => {
             *cached = Some(FetchedModels {
                 client_version: version.to_owned(),
@@ -1915,11 +1912,13 @@ enum HelloFailure {
 /// upstream lists, the next one if the upstream no longer serves it.
 pub(crate) async fn say_hi(base: &str, auth: &Value, proxy: &str) -> Result<(), String> {
     let auth = crate::pool_login::codex::extract_auth(auth)?;
+    let version = local_codex_version().await;
+    let user_agent = format!("codex_cli_rs/{version}");
     let client = crate::proxy_session::client(
         proxy,
         crate::proxy_session::Options {
             timeout: std::time::Duration::from_secs(60),
-            user_agent: CODEX_USER_AGENT.into(),
+            user_agent: user_agent.clone(),
             ..Default::default()
         },
     )?;
@@ -1943,8 +1942,8 @@ pub(crate) async fn say_hi(base: &str, auth: &Value, proxy: &str) -> Result<(), 
         &upstream,
         &auth.access_token,
         Some(&auth.account_id),
-        CODEX_USER_AGENT,
-        CODEX_CLIENT_VERSION,
+        &user_agent,
+        version,
     )
     .send()
     .await
@@ -2067,7 +2066,7 @@ async fn greet(
         .bearer_auth(&auth.access_token)
         .header("ChatGPT-Account-Id", &auth.account_id)
         .header("Originator", "codex_cli_rs")
-        .header("Version", CODEX_CLIENT_VERSION)
+        .header("Version", local_codex_version().await)
         .header("Session_id", uuid::Uuid::new_v4().to_string())
         .header("Accept", "text/event-stream")
         .json(&payload)
@@ -2168,7 +2167,7 @@ async fn forward_codex_request_with_candidate(
         .map(ToString::to_string)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
-    let (user_agent, version) = codex_client(headers);
+    let (user_agent, version) = codex_client(headers).await;
     let originator = headers
         .get("originator")
         .and_then(|value| value.to_str().ok())
@@ -2297,43 +2296,88 @@ fn candidate_client(
     )
 }
 
+// Probe only when a request needs a default. Share the result across pools
+// and retries, including when the CLI is absent or unresponsive.
+async fn local_codex_version() -> &'static str {
+    static VERSION: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+    VERSION
+        .get_or_init(|| async {
+            let mut command =
+                tokio::process::Command::from(crate::utils::new_resolved_command("codex"));
+            #[cfg(windows)]
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            let probe = command.arg("--version").kill_on_drop(true).output();
+            let output = tokio::time::timeout(std::time::Duration::from_secs(2), probe)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .filter(|out| out.status.success());
+            let stdout = output
+                .as_ref()
+                .and_then(|out| std::str::from_utf8(&out.stdout).ok());
+            codex_version_or_default(stdout).to_owned()
+        })
+        .await
+}
+
+fn codex_version_or_default(stdout: Option<&str>) -> &str {
+    stdout
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                let mut words = line.split_whitespace();
+                match words.next()? {
+                    "codex-cli" | "codex" => words
+                        .next()
+                        .filter(|version| is_valid_codex_version(version)),
+                    _ => None,
+                }
+            })
+        })
+        .unwrap_or(FALLBACK_CODEX_VERSION)
+}
+
 /// The client's user agent and Codex version, as passed upstream.
-fn codex_client(headers: &HeaderMap) -> (&str, &str) {
+async fn codex_client(headers: &HeaderMap) -> (String, &str) {
     let user_agent = headers
         .get("user-agent")
         .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(CODEX_USER_AGENT);
-    let explicit_version = headers
-        .get("version")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim);
+        .filter(|value| !value.trim().is_empty());
+    let explicit_version = headers.get("version").and_then(|value| value.to_str().ok());
+    let version =
+        resolve_codex_client_version(explicit_version, user_agent.unwrap_or_default()).await;
     (
-        user_agent,
-        resolve_codex_client_version(explicit_version, user_agent),
+        user_agent
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("codex_cli_rs/{version}")),
+        version,
     )
 }
 
 fn parse_codex_version_from_user_agent(user_agent: &str) -> Option<&str> {
     user_agent.split_whitespace().find_map(|token| {
         let (product, version) = token.split_once('/')?;
-        let is_codex = product.len() > "codex_".len()
-            && product[.."codex_".len()].eq_ignore_ascii_case("codex_")
-            && product["codex_".len()..]
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+        let is_codex = product.eq_ignore_ascii_case("codex-tui")
+            || (product.get(..6)?.eq_ignore_ascii_case("codex_")
+                && product.len() > 6
+                && product[6..]
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_'));
         (is_codex && is_valid_codex_version(version)).then_some(version)
     })
 }
 
-fn resolve_codex_client_version<'a>(
+async fn resolve_codex_client_version<'a>(
     explicit_version: Option<&'a str>,
     user_agent: &'a str,
 ) -> &'a str {
-    explicit_version
+    match explicit_version
+        .map(str::trim)
         .filter(|value| !value.is_empty())
         .or_else(|| parse_codex_version_from_user_agent(user_agent))
-        .unwrap_or(CODEX_CLIENT_VERSION)
+    {
+        Some(version) => version,
+        None => local_codex_version().await,
+    }
 }
 
 fn is_valid_codex_version(value: &str) -> bool {
@@ -4300,6 +4344,7 @@ mod tests {
     use super::convert_completed_response_to_chat_completion;
     use super::convert_openai_chat_request_to_codex;
     use super::extract_completed_response_from_sse;
+    use super::local_codex_version;
     use super::map_client_model_to_upstream;
     use super::normalize_model_for_client;
     use super::normalize_openai_responses_request;
@@ -4314,7 +4359,6 @@ mod tests {
     use super::ChatStreamState;
     use super::ProxyCandidate;
     use super::SseEvent;
-    use super::CODEX_CLIENT_VERSION;
     use super::DEFAULT_PROXY_REQUEST_BODY_LIMIT_BYTES;
     use super::{
         new_proxy_storage_context, persist_candidate_usage_result,
@@ -4630,21 +4674,38 @@ mod tests {
     }
 
     #[test]
-    fn resolves_codex_version_from_explicit_header_then_user_agent_then_fallback() {
-        assert_eq!(CODEX_CLIENT_VERSION, "0.144.0");
+    fn detects_cli_version_or_uses_pinned_fallback() {
+        use super::codex_version_or_default;
         assert_eq!(
-            parse_codex_version_from_user_agent(super::CODEX_USER_AGENT),
-            Some(CODEX_CLIENT_VERSION)
+            codex_version_or_default(Some("codex-cli 0.185.2-alpha.1\r\n")),
+            "0.185.2-alpha.1"
         );
-        let user_agent = "codex_exec/7.8.9 (Mac OS 26.0.1; arm64)";
+        for output in [
+            None,
+            Some(""),
+            Some("codex-cli unknown"),
+            Some("node 20.1.0"),
+        ] {
+            assert_eq!(codex_version_or_default(output), "0.177.4");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolves_codex_version_from_explicit_header_then_user_agent_then_local_cli() {
+        let ua = "codex-tui/0.181.1 (Mac OS 26.0.1; arm64)";
         assert_eq!(
-            resolve_codex_client_version(Some("9.9.9"), user_agent),
+            resolve_codex_client_version(Some("9.9.9"), ua).await,
             "9.9.9"
         );
-        assert_eq!(resolve_codex_client_version(None, user_agent), "7.8.9");
+        assert_eq!(resolve_codex_client_version(None, ua).await, "0.181.1");
+        let version = local_codex_version().await;
         assert_eq!(
-            resolve_codex_client_version(None, "openai-python/1.101.0"),
-            CODEX_CLIENT_VERSION
+            resolve_codex_client_version(None, "openai-python/1.101.0").await,
+            version
+        );
+        assert_eq!(
+            super::codex_client(&axum::http::HeaderMap::new()).await,
+            (format!("codex_cli_rs/{version}"), version)
         );
     }
 
@@ -6114,16 +6175,16 @@ mod say_hi_tests {
             let seen = seen.lock().unwrap().clone();
             // The models are asked for as Codex asks, then one greeting is sent.
             assert_eq!(seen.len(), 2, "{status} {reply}");
-            assert_eq!(seen[0].0, "/backend-api/codex/models?client_version=0.144.0");
+            let version = local_codex_version().await;
+            assert_eq!(seen[0].0, format!("/backend-api/codex/models?client_version={version}"));
             let (uri, _, body) = &seen[1];
             assert_eq!(uri, "/backend-api/codex/responses");
             for (_, headers, _) in &seen {
                 assert_eq!(headers["authorization"], "Bearer test-only");
                 assert_eq!(headers["chatgpt-account-id"], "selected-account");
-                assert_eq!(headers["version"], "0.144.0");
-                assert_eq!(headers["user-agent"], "codex_cli_rs/0.144.0");
+                assert_eq!(headers["version"], version);
+                assert_eq!(headers["user-agent"], format!("codex_cli_rs/{version}"));
             }
-            assert_eq!(parse_codex_version_from_user_agent(CODEX_USER_AGENT), Some(CODEX_CLIENT_VERSION));
             assert_eq!(body["input"][0]["content"][0]["text"], "Hi");
             assert_eq!(body["input"][0]["type"], "message");
             assert_eq!(body["model"], "gpt-5.6-luna");

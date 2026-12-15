@@ -22,19 +22,19 @@ fn testParsesCodexVersionOnlyFromRecognizedUserAgentProducts() {
         None
     );
 }
-#[test]
-fn testUpstreamVersionPrefersExplicitHeaderThenCodexUserAgentThenFallback() {
+#[tokio::test]
+async fn testUpstreamVersionPrefersExplicitHeaderThenCodexUserAgentThenFallback() {
     assert_eq!(
-        resolve_codex_client_version(Some("9.9.9"), "codex_exec/7.8.9"),
+        resolve_codex_client_version(Some("9.9.9"), "codex_exec/7.8.9").await,
         "9.9.9"
     );
     assert_eq!(
-        resolve_codex_client_version(None, "codex_exec/7.8.9"),
+        resolve_codex_client_version(None, "codex_exec/7.8.9").await,
         "7.8.9"
     );
     assert_eq!(
-        resolve_codex_client_version(None, "openai-python/1.101.0"),
-        CODEX_CLIENT_VERSION
+        resolve_codex_client_version(None, "openai-python/1.101.0").await,
+        local_codex_version().await
     );
 }
 #[test]
