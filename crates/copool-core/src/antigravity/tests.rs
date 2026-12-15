@@ -3451,3 +3451,57 @@ async fn a_provider_in_use_that_goes_puts_agy_back_on_its_login() {
     h.app.remove_provider(Pool::Antigravity, &id).await.unwrap();
     left();
 }
+
+#[tokio::test]
+async fn antigravity_local_proxy_config_activates_and_restores_settings_and_env() {
+    let h = harness(true).await;
+    let settings = h._dir.path().join("agy/settings.json");
+    let env = h._dir.path().join(".env");
+    let original = "{\n  \"theme\": \"dark\"\n}\n";
+    let env_original = "USER_VAR='keep'\n";
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, original).unwrap();
+    fs::write(&env, env_original).unwrap();
+    h.app.set_antigravity_settings(settings.clone());
+    h.app.set_antigravity_shell_rc(h._dir.path().join("zshrc"));
+    // Simulate a shell that loads `~/.gemini/.env`.
+    let env_for_shell = env.clone();
+    h.app
+        .set_antigravity_environment(Arc::new(move |names: &[&str], now: bool| {
+            let mut vars = std::collections::BTreeMap::new();
+            if now {
+                if let Ok(text) = fs::read_to_string(&env_for_shell) {
+                    for line in text.lines() {
+                        let line = line.trim();
+                        if line.starts_with('#') {
+                            continue;
+                        }
+                        if let Some((k, v)) = line.split_once('=') {
+                            let v = v.trim().trim_matches('\'');
+                            vars.insert(k.trim().to_owned(), v.to_owned());
+                        }
+                    }
+                }
+            }
+            names.iter().map(|n| vars.get(*n).cloned()).collect()
+        }));
+
+    assert!(!h.app.antigravity_local_proxy_active());
+    h.app
+        .antigravity_activate_local_proxy("http://127.0.0.1:8789/antigravity", "cpk_test_agy")
+        .await
+        .unwrap();
+    assert!(h.app.antigravity_local_proxy_active());
+    let applied: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(applied["modelProvider"], "gemini");
+    assert_eq!(applied["theme"], "dark");
+    let env_text = fs::read_to_string(&env).unwrap();
+    assert!(env_text.contains("USER_VAR='keep'"));
+    assert!(env_text.contains("GEMINI_API_KEY='cpk_test_agy'"));
+    assert!(env_text.contains("GOOGLE_GEMINI_BASE_URL='http://127.0.0.1:8789/antigravity'"));
+
+    h.app.antigravity_deactivate_local_proxy().await.unwrap();
+    assert!(!h.app.antigravity_local_proxy_active());
+    assert_eq!(fs::read_to_string(&settings).unwrap(), original);
+    assert_eq!(fs::read_to_string(&env).unwrap(), env_original);
+}

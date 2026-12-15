@@ -665,3 +665,9 @@
 "error.cliproxyapi.configuration_incomplete" = "저장하기 전에 CLIProxyAPI 공급자의 이름, API 주소, 관리 키를 입력하세요.";
 "error.cliproxyapi.invalid_base_url" = "CLIProxyAPI 관리 사이트 또는 API 주소가 올바르지 않습니다.";
 "error.cliproxyapi.duplicate_name" = "같은 이름의 CLIProxyAPI 공급자가 이미 있습니다.";
+"proxy.action.activate_config" = "활성화";
+"proxy.action.config_active" = "활성됨";
+"proxy.action.activate_config_title" = "로컬 도구가 이 API 프록시를 사용하도록 설정";
+"proxy.action.deactivate_config_title" = "공식 설정 복원";
+"proxy.notice.config_activated" = "프록시 설정이 활성화되었습니다";
+"proxy.notice.config_deactivated" = "공식 설정이 복원되었습니다";

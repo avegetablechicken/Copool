@@ -645,3 +645,9 @@
 "error.cliproxyapi.configuration_incomplete" = "Vul vóór het opslaan de naam, het API-adres en de beheersleutel van de CLIProxyAPI-provider in.";
 "error.cliproxyapi.invalid_base_url" = "De beheersite of het API-adres van CLIProxyAPI is ongeldig.";
 "error.cliproxyapi.duplicate_name" = "Een andere CLIProxyAPI-provider heeft deze naam al.";
+"proxy.action.activate_config" = "Activeren";
+"proxy.action.config_active" = "Actief";
+"proxy.action.activate_config_title" = "Lokaal hulpmiddel configureren voor deze API-proxy";
+"proxy.action.deactivate_config_title" = "Officiële configuratie herstellen";
+"proxy.notice.config_activated" = "Proxyconfiguratie geactiveerd";
+"proxy.notice.config_deactivated" = "Officiële configuratie hersteld";

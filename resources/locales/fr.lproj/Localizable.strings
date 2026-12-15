@@ -645,3 +645,9 @@
 "error.cliproxyapi.configuration_incomplete" = "Indiquez le nom, l’adresse de l’API et la clé de gestion du fournisseur CLIProxyAPI avant d’enregistrer.";
 "error.cliproxyapi.invalid_base_url" = "Le site de gestion ou l’adresse de l’API CLIProxyAPI n’est pas valide.";
 "error.cliproxyapi.duplicate_name" = "Un autre fournisseur CLIProxyAPI porte déjà ce nom.";
+"proxy.action.activate_config" = "Activer";
+"proxy.action.config_active" = "Actif";
+"proxy.action.activate_config_title" = "Configurer l'outil local pour utiliser ce proxy API";
+"proxy.action.deactivate_config_title" = "Restaurer la configuration officielle";
+"proxy.notice.config_activated" = "Configuration du proxy activée";
+"proxy.notice.config_deactivated" = "Configuration officielle restaurée";

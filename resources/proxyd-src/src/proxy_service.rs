@@ -1853,7 +1853,12 @@ async fn send_over_candidates(
                 break;
             }
 
-            update_proxy_error(context, None).await;
+            let signals = extract_error_signals(&upstream_body);
+            update_proxy_error(
+                context,
+                Some(format!("HTTP {}: {}", status.as_u16(), signals.brief)),
+            )
+            .await;
             return Err(build_proxy_response(
                 status,
                 &upstream_headers,
@@ -2164,6 +2169,12 @@ async fn forward_codex_request_with_candidate(
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
     let (user_agent, version) = codex_client(headers);
+    let originator = headers
+        .get("originator")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("codex_cli_rs");
 
     let serialized = serde_json::to_vec(payload)
         .map_err(|error| format!("Failed to serialize the upstream request: {error}"))?;
@@ -2177,7 +2188,7 @@ async fn forward_codex_request_with_candidate(
         )
         .header("Accept", "text/event-stream")
         .header("Content-Type", "application/json")
-        .header("Originator", "codex_cli_rs")
+        .header("Originator", originator)
         .header("Version", version)
         .header("Session_id", session_id)
         .header("User-Agent", user_agent)
@@ -2304,16 +2315,14 @@ fn codex_client(headers: &HeaderMap) -> (&str, &str) {
 }
 
 fn parse_codex_version_from_user_agent(user_agent: &str) -> Option<&str> {
-    const PREFIXES: [&str; 2] = ["codex_exec/", "codex_cli_rs/"];
-
     user_agent.split_whitespace().find_map(|token| {
-        let prefix = PREFIXES.iter().find(|prefix| {
-            token
-                .get(..prefix.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-        })?;
-        let version = token.get(prefix.len()..)?;
-        is_valid_codex_version(version).then_some(version)
+        let (product, version) = token.split_once('/')?;
+        let is_codex = product.len() > "codex_".len()
+            && product[.."codex_".len()].eq_ignore_ascii_case("codex_")
+            && product["codex_".len()..]
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+        (is_codex && is_valid_codex_version(version)).then_some(version)
     })
 }
 
@@ -4205,6 +4214,7 @@ async fn status_from_handle_state(handle: ApiProxyHandleState) -> ApiProxyStatus
             active_account_label: snapshot.active_account_label,
             last_error: snapshot.last_error,
             available_accounts: 0,
+            config_active: false,
         }
     } else {
         ApiProxyStatus {
@@ -4216,6 +4226,7 @@ async fn status_from_handle_state(handle: ApiProxyHandleState) -> ApiProxyStatus
             active_account_label: snapshot.active_account_label,
             last_error: snapshot.last_error,
             available_accounts: 0,
+            config_active: false,
         }
     }
 }
@@ -4230,6 +4241,7 @@ fn stopped_status(api_key: Option<String>, last_error: Option<String>) -> ApiPro
         active_account_label: None,
         last_error,
         available_accounts: 0,
+        config_active: false,
     }
 }
 

@@ -375,8 +375,11 @@ function notice(message, tone = false) {
 function syncButtons() {
   renderToolbar();
   const proxyLoading = proxyController.loading;
+  const proxyConfigActive = Boolean(proxyCache?.configActive);
   $("proxy-start").disabled = proxyLoading || Boolean(proxyCache?.running);
   $("proxy-stop").disabled = proxyLoading || !proxyCache?.running;
+  $("proxy-activate").disabled =
+    proxyLoading || (!proxyConfigActive && !proxyCache?.running);
   $("proxy-refresh").disabled = proxyLoading;
   $("proxy-key-refresh").disabled = proxyLoading;
   $("proxy-start").hidden = !!proxyCache?.running;
@@ -1066,10 +1069,27 @@ function renderProxy() {
   if (!proxy) return;
   const callout = $("public-details").querySelector(".value-card");
   if (callout) callout.hidden = P.publicCallout(proxy.running) === null;
+  const configActive = Boolean(proxy.configActive);
   $("proxy-state").textContent = tr(
-    proxy.running ? "proxy.status.running" : "proxy.status.stopped",
+    configActive
+      ? "proxy.action.config_active"
+      : proxy.running
+        ? "proxy.status.running"
+        : "proxy.status.stopped",
   );
   $("proxy-status").classList.toggle("running", proxy.running);
+  const activateButton = $("proxy-activate");
+  activateButton.classList.toggle("active", configActive);
+  setIcon(activateButton, configActive ? "renewal-done" : "switch");
+  const activateTitle = tr(
+    configActive
+      ? "proxy.action.deactivate_config_title"
+      : proxy.running
+        ? "proxy.action.activate_config_title"
+        : "proxy.notice.start_api_proxy_first",
+  );
+  activateButton.title = activateTitle;
+  activateButton.setAttribute("aria-label", activateTitle);
   $("proxy-port-status").textContent = tr(
     "proxy.port_line_format",
     proxy.port ?? "--",
@@ -1729,6 +1749,8 @@ $("smart-switch").onclick = async () => {
 $("proxy-start").onclick = () =>
   action(() => proxyController.startProxy(Number($("proxy-port").value)));
 $("proxy-stop").onclick = () => action(() => proxyController.stopProxy());
+$("proxy-activate").onclick = () =>
+  action(() => proxyController.toggleProxyConfig());
 $("proxy-refresh").onclick = () =>
   action(() => proxyController.refreshStatus(), null, false);
 $("proxy-key-refresh").onclick = () =>

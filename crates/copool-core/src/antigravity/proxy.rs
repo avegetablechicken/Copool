@@ -2,12 +2,17 @@
 use super::{sub2api, Application, Renewal, Result, Stored};
 use crate::pool_login::antigravity::proxy_form;
 use crate::{
+    env_bridge::Expect,
     models::{Pool, StoredAccount},
     pool_login,
     proxy_service::{new_proxy_storage_context, ProxyStorageContext},
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
+
+/// Sentinel provider ID recorded in `store.settings_provider` while agy is
+/// configured to use Copool's local API proxy.
+pub(super) const LOCAL_PROXY_PROVIDER_ID: &str = "__copool_local_proxy__";
 
 impl Stored {
     fn proxy_auth(&self) -> Option<Value> {
@@ -102,6 +107,16 @@ impl Application {
                     .find(|a| a.id == id)
                     .and_then(Stored::proxy_auth)
                     .ok_or_else(|| "Antigravity login unavailable".into())
+            })
+        }));
+        let pool = Arc::downgrade(&app);
+        storage.on_selected = Some(Arc::new(move |_, _| {
+            let pool = pool.clone();
+            Box::pin(async move {
+                if let Some(app) = pool.upgrade() {
+                    app.publish();
+                }
+                Ok(())
             })
         }));
         storage
@@ -242,5 +257,57 @@ impl Application {
             ..Default::default()
         })
         .map_err(|e| e.to_string())
+    }
+    /// Whether agy is currently configured to use Copool's local API proxy.
+    pub(crate) fn antigravity_local_proxy_active(&self) -> bool {
+        self.antigravity_load()
+            .is_ok_and(|store| self.antigravity_provider(&store) == Some(LOCAL_PROXY_PROVIDER_ID))
+    }
+    /// Configures agy (`settings.json` + `~/.gemini/.env`) to route through
+    /// Copool's local API proxy.
+    pub(crate) async fn antigravity_activate_local_proxy(
+        &self,
+        base_url: &str,
+        api_key: &str,
+    ) -> Result<()> {
+        let base_url = base_url.trim().trim_end_matches('/');
+        let api_key = api_key.trim();
+        if !sub2api::quotable(base_url) || !sub2api::quotable(api_key) {
+            return Err("Proxy URL or API key missing".into());
+        }
+        let _op = self.antigravity.logins.operations.lock().await;
+        let path = self.antigravity_settings_path();
+        let lines = vec![
+            format!("{}='{api_key}'", sub2api::API_KEY),
+            format!("{}='{base_url}'", sub2api::BASE_URL),
+        ];
+        let environment = self.antigravity.environment.read().unwrap().clone();
+        let changes = sub2api::BRIDGE
+            .put(
+                &sub2api::env_path(&path),
+                &lines,
+                self.antigravity_shell_rc(),
+                environment,
+                &[
+                    Expect::Address(sub2api::BASE_URL, base_url),
+                    Expect::Exact(sub2api::API_KEY, api_key),
+                ],
+                sub2api::ENV_NOT_LOADED,
+            )
+            .await?;
+        let applied = self
+            .antigravity_apply_gemini_provider(&path, LOCAL_PROXY_PROVIDER_ID)
+            .await;
+        if applied.is_err() {
+            changes.undo();
+        }
+        applied?;
+        self.publish();
+        Ok(())
+    }
+    /// Restores agy off Copool's local API proxy back to its official login.
+    pub(crate) async fn antigravity_deactivate_local_proxy(&self) -> Result<()> {
+        self.antigravity_leave_provider(LOCAL_PROXY_PROVIDER_ID)
+            .await
     }
 }

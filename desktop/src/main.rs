@@ -203,6 +203,17 @@ async fn rotate_proxy_key(app: State<'_, App>, pool: Pool) -> Result<ApiProxySta
     app.rotate_proxy_key(pool).await
 }
 #[tauri::command]
+async fn activate_proxy_config(app: State<'_, App>, pool: Pool) -> Result<ApiProxyStatus, String> {
+    app.activate_proxy_config(pool).await
+}
+#[tauri::command]
+async fn deactivate_proxy_config(
+    app: State<'_, App>,
+    pool: Pool,
+) -> Result<ApiProxyStatus, String> {
+    app.deactivate_proxy_config(pool).await
+}
+#[tauri::command]
 fn preferences(app: State<'_, App>) -> Result<Preferences, String> {
     app.preferences()
 }
@@ -792,6 +803,8 @@ fn main() {
             start_proxy,
             stop_proxy,
             rotate_proxy_key,
+            activate_proxy_config,
+            deactivate_proxy_config,
             preferences,
             save_preferences,
             paths,

@@ -1378,3 +1378,83 @@ async fn switching_codex_providers_does_not_wait_for_account_refresh() {
     assert_eq!(f.app.codex_provider_in_use().unwrap(), Some(sub_id));
     assert_eq!(config::resolve_path(&config).id, "Sub");
 }
+
+#[tokio::test]
+async fn codex_local_proxy_config_activates_deactivates_and_restores_on_switch() {
+    use crate::login_store::suite::Fixture as _;
+    let f = Fixture::open(true).await;
+    let config = f.app.codex_config_path();
+    let env = config.with_file_name(".env");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "model = \"gpt\"\n").unwrap();
+    std::fs::write(&env, "USER_KEY=keep-me\n").unwrap();
+
+    // Activating requires the proxy to be running.
+    let err = f.app.activate_proxy_config(Pool::Codex).await.unwrap_err();
+    assert_eq!(err, "proxy.notice.start_api_proxy_first");
+    assert!(!f.app.codex_local_proxy_active());
+
+    // Activate local proxy config directly and verify config.toml + .env.
+    f.app
+        .codex_activate_local_proxy("http://127.0.0.1:8787/v1", "cpk_test_codex")
+        .await
+        .unwrap();
+    assert!(f.app.codex_local_proxy_active());
+    let selected = config::resolve_path(&config);
+    assert_eq!(selected.id, "copool");
+    assert_eq!(
+        selected.base_url.as_deref(),
+        Some("http://127.0.0.1:8787/v1")
+    );
+    assert_eq!(selected.env_key.as_deref(), Some("COPOOL_CODEX_API_KEY"));
+    let env_text = std::fs::read_to_string(&env).unwrap();
+    assert!(env_text.contains("USER_KEY=keep-me"));
+    assert!(env_text.contains("COPOOL_CODEX_API_KEY=cpk_test_codex"));
+
+    // Proxy failover must not kick Codex off the local proxy while active.
+    let login = Fixture::login("alice", "access-alice", now_unix_seconds() + 3600);
+    f.app
+        .import_json(Pool::Codex, &login.to_string())
+        .await
+        .unwrap();
+    let alice_id = f.id_of("alice");
+    assert!(!f.app.codex_follow_proxy(&alice_id, &login).await.unwrap());
+    assert!(f.app.codex_local_proxy_active());
+
+    // Deactivating restores official provider and removes Copool's .env block.
+    f.app.codex_deactivate_local_proxy().await.unwrap();
+    assert!(!f.app.codex_local_proxy_active());
+    assert!(config::resolve_path(&config).is_official());
+    assert_eq!(std::fs::read_to_string(&env).unwrap(), "USER_KEY=keep-me\n");
+
+    // Re-activate, then switch to an official account card: restores config + .env.
+    f.app
+        .codex_activate_local_proxy("http://127.0.0.1:8787/v1", "cpk_test_codex")
+        .await
+        .unwrap();
+    assert!(f.app.codex_local_proxy_active());
+    f.app.switch_account(Pool::Codex, &alice_id).await.unwrap();
+    assert!(!f.app.codex_local_proxy_active());
+    assert!(config::resolve_path(&config).is_official());
+    assert_eq!(std::fs::read_to_string(&env).unwrap(), "USER_KEY=keep-me\n");
+}
+
+#[tokio::test]
+async fn codex_local_proxy_refuses_to_overwrite_users_own_copool_provider() {
+    use crate::login_store::suite::Fixture as _;
+    let f = Fixture::open(true).await;
+    let config = f.app.codex_config_path();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        "[model_providers.copool]\nbase_url = \"https://custom.example.com/v1\"\nenv_key = \"CUSTOM_KEY\"\n",
+    )
+    .unwrap();
+    let err = f
+        .app
+        .codex_activate_local_proxy("http://127.0.0.1:8787/v1", "cpk_test_codex")
+        .await
+        .unwrap_err();
+    assert_eq!(err, super::sub2api::PROVIDER_CONFLICT);
+    assert!(!f.app.codex_local_proxy_active());
+}

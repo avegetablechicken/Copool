@@ -339,6 +339,15 @@ impl PoolOps for AntigravityLogins<'_> {
     fn leave_provider<'a>(&'a self, id: &'a str) -> Response<'a, ()> {
         Box::pin(self.0.antigravity_leave_provider(id))
     }
+    fn local_proxy_config_active(&self) -> bool {
+        self.0.antigravity_local_proxy_active()
+    }
+    fn activate_local_proxy<'a>(&'a self, base_url: &'a str, api_key: &'a str) -> Response<'a, ()> {
+        Box::pin(self.0.antigravity_activate_local_proxy(base_url, api_key))
+    }
+    fn deactivate_local_proxy(&self) -> Response<'_, ()> {
+        Box::pin(self.0.antigravity_deactivate_local_proxy())
+    }
     fn import_current(&self) -> Response<'_, usize> {
         Box::pin(self.0.antigravity_import_current())
     }

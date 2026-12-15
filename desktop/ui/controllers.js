@@ -1410,6 +1410,19 @@
         { style: "success", key: "proxy.notice.api_key_refreshed" },
       );
     }
+    toggleProxyConfig() {
+      const deactivate = Boolean(this.proxyStatus?.configActive);
+      const command = deactivate
+        ? "deactivate_proxy_config"
+        : "activate_proxy_config";
+      const notice = deactivate
+        ? { style: "info", key: "proxy.notice.config_deactivated" }
+        : { style: "success", key: "proxy.notice.config_activated" };
+      return this.whileLoading(
+        async () => (this.proxyStatus = await this.invoke(command)),
+        notice,
+      );
+    }
     /// Saves the tunnel's draft, with `patch` applied; what it saved is then
     /// what the app holds, which later snapshots are compared with. One save
     /// at a time, after those before it, each of the draft as it is when its

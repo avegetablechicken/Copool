@@ -40,6 +40,8 @@ pub(crate) enum Expect<'a> {
     /// The variable is exported as this address, ignoring surrounding space
     /// and trailing slashes.
     Address(&'a str, &'a str),
+    /// The variable is exported with this exact value, ignoring surrounding space.
+    Exact(&'a str, &'a str),
 }
 
 /// What the bridge changed, to take back when a later step fails.
@@ -205,6 +207,16 @@ impl Bridge {
             }
         }
     }
+    /// Writes Copool's block of these lines in the `.env` alone, without
+    /// touching a shell startup file; returns the previous state for rollback.
+    pub fn write_block(&self, env: &Path, lines: &[String]) -> Result<Changes> {
+        let before = read_text(env)?;
+        put_text(env, Some(&self.with_block(before.as_deref(), lines)))?;
+        Ok(Changes {
+            env: Some((env.to_owned(), before)),
+            rc: None,
+        })
+    }
     /// Removes Copool's block from the `.env`, and the file when nothing
     /// else is left in it; nothing changes without a block.
     pub fn remove(&self, env: &Path) -> Result<Changes> {
@@ -268,7 +280,7 @@ async fn exports(environment: Environment, expect: &[Expect<'_>]) -> Result<bool
     for e in expect {
         match *e {
             Expect::Same(name, other) => names.extend([name, other]),
-            Expect::Address(name, _) => names.push(name),
+            Expect::Address(name, _) | Expect::Exact(name, _) => names.push(name),
         }
     }
     let values = exported(environment, &names, true).await?;
@@ -283,6 +295,9 @@ async fn exports(environment: Environment, expect: &[Expect<'_>]) -> Result<bool
                 value.is_some() && value == other
             }
             Expect::Address(_, url) => next().map(|v| address(&v)) == Some(address(url)),
+            Expect::Exact(_, expected) => {
+                next().map(|v| v.trim().to_owned()) == Some(expected.trim().to_owned())
+            }
         };
     }
     Ok(all)

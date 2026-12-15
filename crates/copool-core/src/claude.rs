@@ -822,6 +822,15 @@ impl PoolOps for ClaudeLogins<'_> {
     fn leave_provider<'a>(&'a self, id: &'a str) -> Response<'a, ()> {
         Box::pin(self.0.claude_leave_provider(id))
     }
+    fn local_proxy_config_active(&self) -> bool {
+        self.0.claude_local_proxy_active()
+    }
+    fn activate_local_proxy<'a>(&'a self, base_url: &'a str, api_key: &'a str) -> Response<'a, ()> {
+        Box::pin(self.0.claude_activate_local_proxy(base_url, api_key))
+    }
+    fn deactivate_local_proxy(&self) -> Response<'_, ()> {
+        Box::pin(self.0.claude_deactivate_local_proxy())
+    }
     fn refresh_pauses(&self) -> std::collections::BTreeMap<String, i64> {
         self.0.claude_pauses()
     }

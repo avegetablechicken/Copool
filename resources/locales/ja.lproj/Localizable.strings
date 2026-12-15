@@ -665,3 +665,9 @@
 "error.cliproxyapi.configuration_incomplete" = "保存する前に CLIProxyAPI プロバイダの名前、API アドレス、管理キーを入力してください。";
 "error.cliproxyapi.invalid_base_url" = "CLIProxyAPI の管理サイトまたは API アドレスが無効です。";
 "error.cliproxyapi.duplicate_name" = "同じ名前の CLIProxyAPI プロバイダがすでにあります。";
+"proxy.action.activate_config" = "有効化";
+"proxy.action.config_active" = "有効";
+"proxy.action.activate_config_title" = "ローカルツールにこの API プロキシを設定";
+"proxy.action.deactivate_config_title" = "公式設定に戻す";
+"proxy.notice.config_activated" = "プロキシ設定を有効化しました";
+"proxy.notice.config_deactivated" = "公式設定に戻しました";

@@ -246,6 +246,13 @@ impl Application {
             Target::Reused(d) => written.clone().filter(|w| w.id.eq_ignore_ascii_case(&d.id)),
         };
         config::write(&path, &config::updating(&text, &selected.id)?)?;
+        let env_changes = if written.as_ref().is_some_and(|w| {
+            w.id.eq_ignore_ascii_case(super::proxy::LOCAL_PROXY_PROVIDER_ID)
+        }) {
+            self.codex_clear_local_proxy_env().unwrap_or_default()
+        } else {
+            Default::default()
+        };
         if now_written == written {
             return Ok(());
         }
@@ -258,6 +265,7 @@ impl Application {
             .await;
         if let Err(error) = recorded {
             let _ = config::write(&path, &raw);
+            env_changes.undo();
             return Err(error);
         }
         Ok(())

@@ -693,3 +693,25 @@ test("tunnel saves go one at a time, so the app writes the last edit last", asyn
   assert.equal(stored.namedHostname, "after.example.com");
   assert.equal(model.configurationRead(), model.tunnelSaves);
 });
+
+test("toggleProxyConfig activates when inactive and deactivates when active", async () => {
+  const calls = [];
+  const model = new Proxy(async (command, args) => {
+    calls.push({ command, args });
+    if (command === "activate_proxy_config")
+      return { running: true, configActive: true };
+    if (command === "deactivate_proxy_config")
+      return { running: true, configActive: false };
+    throw new Error(`unexpected command ${command}`);
+  });
+  model.proxyStatus = { running: true, configActive: false };
+  await model.toggleProxyConfig();
+  assert.equal(calls[0].command, "activate_proxy_config");
+  assert.equal(model.proxyStatus.configActive, true);
+  assert.equal(model.notice.key, "proxy.notice.config_activated");
+
+  await model.toggleProxyConfig();
+  assert.equal(calls[1].command, "deactivate_proxy_config");
+  assert.equal(model.proxyStatus.configActive, false);
+  assert.equal(model.notice.key, "proxy.notice.config_deactivated");
+});

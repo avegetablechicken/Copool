@@ -399,6 +399,9 @@ pub struct ApiProxyStatus {
     /// Swift's ApiProxyStatus.availableAccounts; -1 when they cannot be read.
     #[serde(default)]
     pub available_accounts: i64,
+    /// Whether the pool's local tool is currently configured to use this proxy.
+    #[serde(default)]
+    pub config_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -675,3 +675,9 @@
 "error.cliproxyapi.configuration_incomplete" = "请先填写 CLIProxyAPI 提供方的名称、API 地址和管理密钥。";
 "error.cliproxyapi.invalid_base_url" = "CLIProxyAPI 的管理站点或 API 地址无效。";
 "error.cliproxyapi.duplicate_name" = "已有同名的 CLIProxyAPI 提供方。";
+"proxy.action.activate_config" = "激活配置";
+"proxy.action.config_active" = "已激活";
+"proxy.action.activate_config_title" = "将本地工具配置为使用此 API 代理";
+"proxy.action.deactivate_config_title" = "点击还原官方配置";
+"proxy.notice.config_activated" = "已激活代理配置";
+"proxy.notice.config_deactivated" = "已还原官方配置";

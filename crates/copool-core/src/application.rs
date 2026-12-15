@@ -691,6 +691,10 @@ impl Application {
             Pool::Grok => return self.grok_unavailable(),
         })
     }
+    fn with_config_active(&self, pool: Pool, mut status: ApiProxyStatus) -> ApiProxyStatus {
+        status.config_active = self.ops(pool).local_proxy_config_active();
+        status
+    }
     pub async fn proxy_status(&self, pool: Pool) -> Result<ApiProxyStatus> {
         if pool == Pool::Grok {
             return Ok(ApiProxyStatus {
@@ -702,45 +706,79 @@ impl Application {
                 active_account_label: None,
                 last_error: None,
                 available_accounts: 0,
+                config_active: false,
             });
         }
-        proxy_service::get_api_proxy_status_with_runtime(
+        let status = proxy_service::get_api_proxy_status_with_runtime(
             &self.proxy_storage(pool),
             self.proxy_slot(pool),
         )
-        .await
+        .await?;
+        Ok(self.with_config_active(pool, status))
     }
     pub async fn start_proxy(&self, pool: Pool) -> Result<ApiProxyStatus> {
         if pool == Pool::Grok {
             return self.grok_unavailable();
         }
         let _op = self.proxy_operations.lock().await;
-        proxy_service::start_api_proxy_with_runtime(
+        let status = proxy_service::start_api_proxy_with_runtime(
             &self.proxy_storage(pool),
             self.proxy_slot(pool),
             Some(self.proxy_port(pool)?),
             "127.0.0.1",
         )
-        .await
+        .await?;
+        Ok(self.with_config_active(pool, status))
     }
     pub async fn stop_proxy(&self, pool: Pool) -> Result<ApiProxyStatus> {
         if pool == Pool::Grok {
             return self.proxy_status(pool).await;
         }
         let _op = self.proxy_operations.lock().await;
-        proxy_service::stop_api_proxy_with_runtime(&self.proxy_storage(pool), self.proxy_slot(pool))
-            .await
+        let status = proxy_service::stop_api_proxy_with_runtime(
+            &self.proxy_storage(pool),
+            self.proxy_slot(pool),
+        )
+        .await?;
+        Ok(self.with_config_active(pool, status))
     }
     pub async fn rotate_proxy_key(&self, pool: Pool) -> Result<ApiProxyStatus> {
         if pool == Pool::Grok {
             return self.grok_unavailable();
         }
         let _op = self.proxy_operations.lock().await;
-        proxy_service::refresh_api_proxy_key_with_runtime(
+        let status = proxy_service::refresh_api_proxy_key_with_runtime(
             &self.proxy_storage(pool),
             self.proxy_slot(pool),
         )
-        .await
+        .await?;
+        Ok(self.with_config_active(pool, status))
+    }
+    /// Configures the pool's local tool to route requests through Copool's running
+    /// local API proxy.
+    pub async fn activate_proxy_config(&self, pool: Pool) -> Result<ApiProxyStatus> {
+        if pool == Pool::Grok {
+            return self.grok_unavailable();
+        }
+        let status = self.proxy_status(pool).await?;
+        if !status.running {
+            return Err("proxy.notice.start_api_proxy_first".into());
+        }
+        let base_url = status.base_url.as_deref().ok_or("Proxy URL missing")?;
+        let api_key = status.api_key.as_deref().ok_or("Proxy API key missing")?;
+        self.ops(pool)
+            .activate_local_proxy(base_url, api_key)
+            .await?;
+        self.proxy_status(pool).await
+    }
+    /// Restores the pool's local tool off Copool's local API proxy back to its
+    /// official configuration.
+    pub async fn deactivate_proxy_config(&self, pool: Pool) -> Result<ApiProxyStatus> {
+        if pool == Pool::Grok {
+            return self.grok_unavailable();
+        }
+        self.ops(pool).deactivate_local_proxy().await?;
+        self.proxy_status(pool).await
     }
     /// The application shared by its callers; the Claude proxy reaches the
     /// pool through it while it runs.

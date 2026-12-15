@@ -4,6 +4,7 @@
 use super::{config, load, CodexLogins, Result, Stored};
 use crate::{
     application::{Application, Paths},
+    env_bridge::{self, Bridge},
     login_store::{LoginPool, Standing},
     models::StoredAccount,
     pool::Pool,
@@ -13,6 +14,17 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
+
+/// The `config.toml` provider ID Copool writes when activating its local API proxy.
+pub(super) const LOCAL_PROXY_PROVIDER_ID: &str = "copool";
+/// The environment variable written to `CODEX_HOME/.env` for Copool's local API proxy.
+const LOCAL_PROXY_API_KEY_VAR: &str = "COPOOL_CODEX_API_KEY";
+/// Copool's block in `CODEX_HOME/.env` for its local API proxy key.
+pub(super) const LOCAL_PROXY_ENV_BRIDGE: Bridge = Bridge {
+    block_start: "# >>> Copool: Codex local API proxy >>>",
+    rc_comment: "",
+    rc_override: "",
+};
 
 /// The account as the proxy engine and remote nodes keep one.
 pub(crate) fn engine_account(account: &Stored) -> Result<StoredAccount> {
@@ -121,7 +133,7 @@ impl Application {
             })
         }));
         // A failover the proxy made switches Codex to the account that
-        // answered.
+        // answered, and always notifies the UI so Active Routed Account updates.
         let pool = Arc::downgrade(&app);
         storage.on_selected = Some(Arc::new(move |id, auth| {
             let pool = pool.clone();
@@ -129,7 +141,10 @@ impl Application {
                 let Some(app) = pool.upgrade() else {
                     return Ok(());
                 };
-                app.codex_follow_proxy(&id, &auth).await.map(|_| ())
+                if !app.codex_follow_proxy(&id, &auth).await? {
+                    app.publish();
+                }
+                Ok(())
             })
         }));
         storage
@@ -144,7 +159,10 @@ impl Application {
     /// a renewal may have replaced meanwhile. Returns whether it was
     /// switched.
     pub(crate) async fn codex_follow_proxy(&self, id: &str, auth: &Value) -> Result<bool> {
-        if self.preferences()?.host_api_only || !self.codex_proxy_switches(id, auth)? {
+        if self.preferences()?.host_api_only
+            || self.codex_local_proxy_active()
+            || !self.codex_proxy_switches(id, auth)?
+        {
             return Ok(false);
         }
         if let Some(provider) = auth.get("copoolProvider") {
@@ -153,7 +171,10 @@ impl Application {
             let _cfg = self.codex_config.lock().await;
             // A switch, or the choice to only host the API, may have been made
             // while the lock was awaited.
-            if self.preferences()?.host_api_only || !self.codex_proxy_switches(id, auth)? {
+            if self.preferences()?.host_api_only
+                || self.codex_local_proxy_active()
+                || !self.codex_proxy_switches(id, auth)?
+            {
                 return Ok(false);
             }
             self.codex_select_provider(&provider, verified_key.as_deref())
@@ -168,7 +189,10 @@ impl Application {
         let _cfg = self.codex_config.lock().await;
         // A switch, or the choice to only host the API, may have been made
         // while the lock was awaited.
-        if self.preferences()?.host_api_only || !self.codex_proxy_switches(id, auth)? {
+        if self.preferences()?.host_api_only
+            || self.codex_local_proxy_active()
+            || !self.codex_proxy_switches(id, auth)?
+        {
             return Ok(false);
         }
         let target = self
@@ -295,5 +319,123 @@ impl Application {
             &json!({"version": 1, "accounts": accounts, "currentSelection": null}),
         )
         .map_err(|e| e.to_string())
+    }
+    /// Path to `CODEX_HOME/.env`.
+    fn codex_env_path(&self) -> std::path::PathBuf {
+        self.paths.codex_auth.with_file_name(".env")
+    }
+    /// Removes Copool's local proxy key block from `CODEX_HOME/.env`, if present.
+    pub(super) fn codex_clear_local_proxy_env(&self) -> Result<env_bridge::Changes> {
+        LOCAL_PROXY_ENV_BRIDGE.remove(&self.codex_env_path())
+    }
+    /// Whether Codex's `config.toml` currently selects the local proxy provider
+    /// Copool wrote.
+    pub(crate) fn codex_local_proxy_active(&self) -> bool {
+        let selected = config::resolve_path(&self.codex_config_path());
+        if !selected.id.eq_ignore_ascii_case(LOCAL_PROXY_PROVIDER_ID) {
+            return false;
+        }
+        self.codex_load()
+            .ok()
+            .and_then(|store| store.written_provider)
+            .is_some_and(|written| {
+                written.id.eq_ignore_ascii_case(LOCAL_PROXY_PROVIDER_ID)
+                    && config::is_written(&selected, &written)
+            })
+    }
+    /// Configures Codex (`config.toml` + `CODEX_HOME/.env`) to route through
+    /// Copool's local API proxy.
+    pub(crate) async fn codex_activate_local_proxy(
+        &self,
+        base_url: &str,
+        api_key: &str,
+    ) -> Result<()> {
+        let base_url = base_url.trim().trim_end_matches('/');
+        let api_key = api_key.trim();
+        if base_url.is_empty()
+            || api_key.is_empty()
+            || api_key.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err("Proxy URL or API key missing".into());
+        }
+        let _cfg = self.codex_config.lock().await;
+        let path = self.codex_config_path();
+        let written = self.codex_load()?.written_provider;
+        let defs = self.provider_definitions();
+        let conflict = defs.iter().any(|d| {
+            d.id.eq_ignore_ascii_case(LOCAL_PROXY_PROVIDER_ID)
+                && !written.as_ref().is_some_and(|w| config::is_written(d, w))
+        });
+        if conflict {
+            return Err(super::sub2api::PROVIDER_CONFLICT.into());
+        }
+        let definition = config::Definition {
+            id: LOCAL_PROXY_PROVIDER_ID.into(),
+            base_url: Some(base_url.to_owned()),
+            wire_api: Some("responses".into()),
+            env_key: Some(LOCAL_PROXY_API_KEY_VAR.into()),
+            requires_openai_auth: None,
+        };
+        let raw = config::read(&path)?;
+        let mut text = match &written {
+            Some(w) => config::without_table(&raw, w)?,
+            None => raw.clone(),
+        };
+        text = config::with_table(&text, &definition)?;
+        let updated = config::updating(&text, &definition.id)?;
+        let env_changes = LOCAL_PROXY_ENV_BRIDGE.write_block(
+            &self.codex_env_path(),
+            &[format!("{LOCAL_PROXY_API_KEY_VAR}={api_key}")],
+        )?;
+        if let Err(error) = config::write(&path, &updated) {
+            env_changes.undo();
+            return Err(error);
+        }
+        let recorded = self
+            .codex_logins()
+            .change(|store| {
+                store.written_provider = Some(definition);
+                Ok(())
+            })
+            .await;
+        if let Err(error) = recorded {
+            let _ = config::write(&path, &raw);
+            env_changes.undo();
+            return Err(error);
+        }
+        self.publish();
+        Ok(())
+    }
+    /// Restores Codex off Copool's local API proxy back to its official provider
+    /// and removes the proxy key block from `CODEX_HOME/.env`.
+    pub(crate) async fn codex_deactivate_local_proxy(&self) -> Result<()> {
+        let _cfg = self.codex_config.lock().await;
+        if !self.codex_local_proxy_active() {
+            let _ = self.codex_clear_local_proxy_env();
+            return Ok(());
+        }
+        let path = self.codex_config_path();
+        let written = self.codex_load()?.written_provider;
+        let Some(text) = self.codex_leaving_provider(written.as_ref())? else {
+            let _ = self.codex_clear_local_proxy_env();
+            return Ok(());
+        };
+        let raw = config::read(&path)?;
+        config::write(&path, &text)?;
+        let env_changes = self.codex_clear_local_proxy_env().unwrap_or_default();
+        let recorded = self
+            .codex_logins()
+            .change(|store| {
+                store.written_provider = None;
+                Ok(())
+            })
+            .await;
+        if let Err(error) = recorded {
+            let _ = config::write(&path, &raw);
+            env_changes.undo();
+            return Err(error);
+        }
+        self.publish();
+        Ok(())
     }
 }

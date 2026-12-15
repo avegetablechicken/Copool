@@ -645,3 +645,9 @@
 "error.cliproxyapi.configuration_incomplete" = "請先填寫 CLIProxyAPI 提供方的名稱、API 位址和管理密鑰。";
 "error.cliproxyapi.invalid_base_url" = "CLIProxyAPI 的管理站點或 API 位址無效。";
 "error.cliproxyapi.duplicate_name" = "已有同名的 CLIProxyAPI 提供方。";
+"proxy.action.activate_config" = "啟用設定";
+"proxy.action.config_active" = "已啟用";
+"proxy.action.activate_config_title" = "將本機工具設定為使用此 API 代理";
+"proxy.action.deactivate_config_title" = "點擊還原官方設定";
+"proxy.notice.config_activated" = "已啟用代理設定";
+"proxy.notice.config_deactivated" = "已還原官方設定";

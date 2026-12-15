@@ -77,7 +77,7 @@ pub(super) fn key_variable(p: &Provider) -> &str {
 }
 /// Whether a value can be assigned in single quotes, literally, to a shell
 /// and to dotenv alike.
-fn quotable(value: &str) -> bool {
+pub(super) fn quotable(value: &str) -> bool {
     !value.is_empty()
         && !value
             .chars()
@@ -374,6 +374,30 @@ impl Application {
             return Err(error);
         }
         self.publish();
+        Ok(())
+    }
+    pub(super) async fn antigravity_apply_gemini_provider(
+        &self,
+        path: &Path,
+        provider_id: &str,
+    ) -> Result<()> {
+        let _lock = self.antigravity.logins.store.lock().await;
+        let mut store = self.antigravity_load()?;
+        let text = read_text(path)?;
+        let mut settings = parse_settings(text.as_deref())?;
+        // Between providers, the record of the login's settings stays.
+        if store.settings_record.is_none() {
+            store.settings_record = Some(SettingsRecord {
+                model_provider: settings.get(MODEL_PROVIDER).cloned(),
+            });
+        }
+        settings.insert(MODEL_PROVIDER.into(), GEMINI.into());
+        put_text(path, Some(&render_settings(&settings, text.as_deref())?))?;
+        store.settings_provider = Some(provider_id.to_owned());
+        if let Err(error) = self.antigravity_save(&store) {
+            let _ = put_text(path, text.as_deref());
+            return Err(error);
+        }
         Ok(())
     }
     /// `"modelProvider": "gemini"` in agy's settings, for the provider.

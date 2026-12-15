@@ -1,7 +1,11 @@
 //! The Claude pool behind its API proxy: which logins and providers the
 //! engine routes to, how it renews a login, and Claude Code following the
 //! account the proxy chose. Routing itself is the engine's, as for Codex.
-use super::{holds_tokens, settings_are_official, KeychainAccess, Result, API_ROOT};
+use super::{
+    claude_provider, holds_tokens, official_base, parse_settings, provider_config, put_settings,
+    read_settings, render_settings, settings_are_official, without_login_replacement,
+    KeychainAccess, Official, Result, API_ROOT,
+};
 use crate::{
     application::Application,
     claude_api::text,
@@ -11,6 +15,10 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
+
+/// Sentinel provider ID recorded in `store.settings_provider` while Claude Code
+/// is configured to use Copool's local API proxy.
+pub(super) const LOCAL_PROXY_PROVIDER_ID: &str = "__copool_local_proxy__";
 
 /// A Sub2api provider's route in the proxy, beside its cards.
 fn provider_route(id: &str) -> String {
@@ -231,7 +239,8 @@ impl Application {
     /// As the Codex proxy: unless the local proxy only hosts the API, the
     /// account it chose becomes the one Claude Code uses.
     async fn claude_follow_proxy(&self, id: &str, auth: &Value) -> Result<()> {
-        if self.preferences()?.host_api_only {
+        if self.preferences()?.host_api_only || self.claude_local_proxy_active() {
+            self.publish();
             return Ok(());
         }
         let store = self.claude_store_file()?;
@@ -309,5 +318,78 @@ impl Application {
             self.claude_save(&store)?;
         }
         Ok(())
+    }
+    /// Whether Claude Code's settings are currently pointed at Copool's local API proxy.
+    pub(crate) fn claude_local_proxy_active(&self) -> bool {
+        let location = self.claude_location();
+        self.claude_load()
+            .is_ok_and(|store| claude_provider(&store, &location) == Some(LOCAL_PROXY_PROVIDER_ID))
+    }
+    /// Configures Claude Code (`settings.json`) to route through Copool's local API proxy,
+    /// recording the official settings so switching back restores them.
+    pub(crate) async fn claude_activate_local_proxy(
+        &self,
+        base_url: &str,
+        api_key: &str,
+    ) -> Result<()> {
+        let base_url = base_url.trim().trim_end_matches('/');
+        let api_key = api_key.trim();
+        if base_url.is_empty() || api_key.is_empty() {
+            return Err("Proxy URL or API key missing".into());
+        }
+        let _op = self.claude.logins.operations.lock().await;
+        let location = self.claude_location();
+        let _lock = self.claude.logins.store.lock().await;
+        let mut store = self.claude_load()?;
+        let settings = read_settings(&location)?;
+        let current = parse_settings(settings.as_deref())?;
+        let recorded = self.claude_official_settings()?;
+        let base = match &recorded {
+            Some(official) => official_base(official, &current, settings.as_deref())?,
+            None if provider_config::overrides(&current).is_empty() => settings.clone(),
+            None => {
+                let stripped = without_login_replacement(current);
+                Some(render_settings(&stripped, settings.as_deref())?)
+            }
+        };
+        let mut merged = parse_settings(base.as_deref())?;
+        provider_config::merge(
+            &mut merged,
+            &json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": base_url,
+                    "ANTHROPIC_AUTH_TOKEN": api_key,
+                }
+            }),
+        );
+        let merged = render_settings(&merged, settings.as_deref())?;
+        self.claude_record_official(&Official {
+            settings: base,
+            applied: Some(merged.clone()),
+        })?;
+        let undo = || {
+            let _ = put_settings(&location, settings.as_deref());
+            let _ = match &recorded {
+                Some(previous) => self.claude_record_official(previous),
+                None => {
+                    std::fs::remove_file(self.claude_official_path()).map_err(|e| e.to_string())
+                }
+            };
+        };
+        if let Err(error) = put_settings(&location, Some(&merged)) {
+            undo();
+            return Err(error);
+        }
+        store.settings_provider = Some(LOCAL_PROXY_PROVIDER_ID.into());
+        if let Err(error) = self.claude_save(&store) {
+            undo();
+            return Err(error);
+        }
+        self.publish();
+        Ok(())
+    }
+    /// Restores Claude Code off Copool's local API proxy back to its official settings.
+    pub(crate) async fn claude_deactivate_local_proxy(&self) -> Result<()> {
+        self.claude_leave_provider(LOCAL_PROXY_PROVIDER_ID).await
     }
 }

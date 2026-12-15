@@ -5410,3 +5410,31 @@ async fn remote_servers_get_the_official_logins_and_their_renewals_come_back() {
     let payload: Value = serde_json::from_slice(&app.claude_remote_payload().unwrap()).unwrap();
     assert_eq!(payload["accounts"][0]["renewal"], "never");
 }
+
+#[tokio::test]
+async fn claude_local_proxy_config_activates_and_restores_official_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _, _) = waiting_app(&dir);
+    let settings_path = app.claude_location().config_dir.join("settings.json");
+    let original = "{\n  \"theme\": \"dark\"\n}\n";
+    fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    fs::write(&settings_path, original).unwrap();
+
+    assert!(!app.claude_local_proxy_active());
+    app.claude_activate_local_proxy("http://127.0.0.1:8788/anthropic", "cpk_test_claude")
+        .await
+        .unwrap();
+    assert!(app.claude_local_proxy_active());
+
+    let merged: Value = serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    assert_eq!(merged["theme"], "dark");
+    assert_eq!(
+        merged["env"]["ANTHROPIC_BASE_URL"],
+        "http://127.0.0.1:8788/anthropic"
+    );
+    assert_eq!(merged["env"]["ANTHROPIC_AUTH_TOKEN"], "cpk_test_claude");
+
+    app.claude_deactivate_local_proxy().await.unwrap();
+    assert!(!app.claude_local_proxy_active());
+    assert_eq!(fs::read_to_string(&settings_path).unwrap(), original);
+}

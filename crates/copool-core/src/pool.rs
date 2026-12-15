@@ -85,6 +85,22 @@ pub(crate) trait PoolOps: Send + Sync {
     fn leave_provider<'a>(&'a self, _id: &'a str) -> Response<'a, ()> {
         Box::pin(async { Ok(()) })
     }
+    /// Whether the pool's tool is currently configured to use Copool's local API proxy.
+    fn local_proxy_config_active(&self) -> bool {
+        false
+    }
+    /// Configures the pool's tool to send requests to Copool's local API proxy.
+    fn activate_local_proxy<'a>(
+        &'a self,
+        _base_url: &'a str,
+        _api_key: &'a str,
+    ) -> Response<'a, ()> {
+        Box::pin(async { Err("Local proxy activation is not supported for this pool".into()) })
+    }
+    /// Restores the pool's tool off Copool's local API proxy back to its official configuration.
+    fn deactivate_local_proxy(&self) -> Response<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
     /// Until when a rate limit pauses each account's requests, by id; none
     /// unless the pool's service pauses them.
     fn refresh_pauses(&self) -> std::collections::BTreeMap<String, i64> {

@@ -359,6 +359,15 @@ impl PoolOps for CodexLogins<'_> {
     fn leave_provider<'a>(&'a self, id: &'a str) -> Response<'a, ()> {
         Box::pin(self.0.codex_leave_provider(id))
     }
+    fn local_proxy_config_active(&self) -> bool {
+        self.0.codex_local_proxy_active()
+    }
+    fn activate_local_proxy<'a>(&'a self, base_url: &'a str, api_key: &'a str) -> Response<'a, ()> {
+        Box::pin(self.0.codex_activate_local_proxy(base_url, api_key))
+    }
+    fn deactivate_local_proxy(&self) -> Response<'_, ()> {
+        Box::pin(self.0.codex_deactivate_local_proxy())
+    }
     fn authorize(&self) -> Response<'_, ()> {
         Box::pin(self.0.authorize_keychain())
     }
@@ -582,11 +591,13 @@ impl Application {
                     };
                     let raw = config::read(&config)?;
                     config::write(&config, &text)?;
-                    Ok(Some(raw))
+                    let env = self.codex_clear_local_proxy_env().unwrap_or_default();
+                    Ok(Some((raw, env)))
                 },
-                |left: Option<String>| {
-                    if let Some(raw) = left {
+                |left: Option<(String, crate::env_bridge::Changes)>| {
+                    if let Some((raw, env)) = left {
                         let _ = config::write(&config, &raw);
+                        env.undo();
                     }
                 },
                 |store| store.written_provider = None,

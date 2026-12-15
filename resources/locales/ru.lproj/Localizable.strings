@@ -645,3 +645,9 @@
 "error.cliproxyapi.configuration_incomplete" = "Перед сохранением укажите имя, адрес API и ключ управления провайдера CLIProxyAPI.";
 "error.cliproxyapi.invalid_base_url" = "Сайт управления или адрес API CLIProxyAPI недействителен.";
 "error.cliproxyapi.duplicate_name" = "Другой провайдер CLIProxyAPI уже носит это имя.";
+"proxy.action.activate_config" = "Активировать";
+"proxy.action.config_active" = "Активно";
+"proxy.action.activate_config_title" = "Настроить локальный инструмент на этот API-прокси";
+"proxy.action.deactivate_config_title" = "Восстановить официальную конфигурацию";
+"proxy.notice.config_activated" = "Конфигурация прокси активирована";
+"proxy.notice.config_deactivated" = "Официальная конфигурация восстановлена";
