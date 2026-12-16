@@ -1,5 +1,7 @@
 # Rust 跨平台版本
 
+2026-12-16（桌面 CI）：GitHub 托管的 macOS arm64 任务连续多次未分配到运行器，工作流暂用 `macos-26-intel` 运行 macOS 测试和编译。Apple Silicon 由本机验证。已重建 Linux x86_64 和 aarch64 的 musl 守护进程，两份归档在 LF 和 CRLF 源码下均通过校验。尚未在 Intel Mac、Windows 和 Linux 上验证本次改动。
+
 2026-12-15（上游客户端版本探测）：Claude 的 CLI 用量请求和问候、Grok 的直连与中转请求、Antigravity 的额度与代理请求优先使用本机安装版本。CLI 探测限时 2 秒，结果按进程缓存。Claude 保留限流兼容请求的 `claude-code/2.1.69`。无法探测时，Claude CLI 使用 `2.1.340`，Grok 使用 `1.0.112`，Antigravity 桌面端使用 `3.0.0`。agy 的版本和构建号来自同一可执行文件，任一缺失时整对回退到 `1.5.30` 和 `1042669935`。macOS 已验证本机探测、临时安装和模拟请求，独立 daemon 编译及两种 Linux musl 归档校验通过。未验证真实上游和 Windows、Linux 实机行为。
 
 2026-12-15（Codex 代理版本）：模型列表和请求转发优先使用显式 `Version`，其次识别 `codex-tui/` 和 `codex_*/` 的版本。缺少版本时和发送问候时，在代理所在机器运行 `codex --version`，失败、输出无效或超过 2 秒时使用 `0.177.4`。探测结果按进程缓存，升级 CLI 后重启对应进程可重新探测。macOS 上版本解析、模拟上游及独立 daemon 编译检查通过，两种 Linux musl 归档已更新并校验。未在 Windows 或 Linux 实机验证。

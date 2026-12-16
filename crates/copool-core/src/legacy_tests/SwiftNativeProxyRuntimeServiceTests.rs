@@ -309,10 +309,14 @@ async fn testRepeatedSuccessForCurrentAccountDoesNotResyncSelection() {
     }));
     let storage = app.proxy_storage(Pool::Codex);
     let callback = storage.on_selected.unwrap();
-    callback("a".into(), super::auth("a", "a")).await.unwrap();
+    let auth = super::auth("a", "a");
+    callback("a".into(), auth.clone()).await.unwrap();
     let before = std::fs::read(&app.paths.codex_auth).unwrap();
-    callback("a".into(), super::auth("a", "a")).await.unwrap();
     assert_eq!(counter.load(Ordering::SeqCst), 1);
+    // Routed account updates notify the UI even when Codex doesn't switch.
+    assert!(!app.codex_follow_proxy("a", &auth).await.unwrap());
+    callback("a".into(), auth).await.unwrap();
+    assert_eq!(counter.load(Ordering::SeqCst), 2);
     assert_eq!(std::fs::read(&app.paths.codex_auth).unwrap(), before);
 }
 #[tokio::test]
@@ -326,15 +330,14 @@ async fn testRepeatedSuccessForCurrentProviderDoesNotResyncProvider() {
     app.on_change(Arc::new(move || {
         count.fetch_add(1, Ordering::SeqCst);
     }));
-    for _ in 0..2 {
-        app.proxy_storage(Pool::Codex).on_selected.unwrap()(
-            "sub2api-provider:my".into(),
-            json!({"copoolProvider":{"id":"my"}}),
-        )
-        .await
-        .unwrap();
+    let id = "sub2api-provider:my";
+    let auth = json!({"copoolProvider":{"id":"my"}});
+    let callback = app.proxy_storage(Pool::Codex).on_selected.unwrap();
+    for expected in 1..=2 {
+        assert!(!app.codex_follow_proxy(id, &auth).await.unwrap());
+        callback(id.into(), auth.clone()).await.unwrap();
+        assert_eq!(counter.load(Ordering::SeqCst), expected);
     }
-    assert_eq!(counter.load(Ordering::SeqCst), 0);
     assert_eq!(std::fs::read(app.codex_config_path()).unwrap(), before);
 }
 #[tokio::test]
