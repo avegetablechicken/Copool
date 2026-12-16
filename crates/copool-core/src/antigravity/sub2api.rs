@@ -30,6 +30,10 @@ const GEMINI: &str = "gemini";
 /// What agy reads in Gemini API mode, from its environment only.
 pub(super) const API_KEY: &str = "GEMINI_API_KEY";
 pub(super) const BASE_URL: &str = "GOOGLE_GEMINI_BASE_URL";
+/// What agy reads in Cloud Code (official subscription) mode. Pointing this at
+/// Copool's loopback listener lets agy talk to Copool directly while keeping
+/// `AGY_LLM_GATEWAY_PROXY_URL` pointed at Coport for all other traffic.
+pub(super) const CLOUD_CODE_URL: &str = "CLOUD_CODE_URL";
 pub(crate) const API_KEY_MISSING: &str = "error.antigravity.gemini_api_key_missing";
 pub(crate) const API_KEY_VARIABLE_INVALID: &str = "error.antigravity.api_key_variable_invalid";
 pub(crate) const ENV_NOT_LOADED: &str = "error.antigravity.gemini_env_not_loaded";
@@ -143,6 +147,24 @@ pub(super) fn api_key_mode(path: &Path) -> bool {
         .ok()
         .and_then(|text| parse_settings(text.as_deref()).ok())
         .is_some_and(|settings| uses_api_key(&settings))
+}
+/// Whether Copool's block in `~/.gemini/.env` currently assigns
+/// `CLOUD_CODE_URL` for the local API proxy.
+pub(super) fn has_local_proxy_block(settings: &Path) -> bool {
+    let Ok(Some(text)) = read_text(&env_path(settings)) else {
+        return false;
+    };
+    let Some(start) = text.find(BRIDGE.block_start) else {
+        return false;
+    };
+    let rest = &text[start + BRIDGE.block_start.len()..];
+    let block = match rest.find("# <<< Copool <<<") {
+        Some(end) => &rest[..end],
+        None => rest,
+    };
+    block
+        .lines()
+        .any(|line| line.trim_start().starts_with("CLOUD_CODE_URL="))
 }
 /// What `leave_api_key` changed, as it was: agy's settings and its `.env`,
 /// each none when unchanged.
@@ -376,26 +398,24 @@ impl Application {
         self.publish();
         Ok(())
     }
-    pub(super) async fn antigravity_apply_gemini_provider(
+    /// Records the local proxy as agy's active provider and leaves Gemini API
+    /// mode (`modelProvider: "gemini"`) if it was previously set, so agy runs
+    /// in Cloud Code mode against `CLOUD_CODE_URL`.
+    pub(super) async fn antigravity_apply_local_proxy_provider(
         &self,
         path: &Path,
         provider_id: &str,
     ) -> Result<()> {
         let _lock = self.antigravity.logins.store.lock().await;
         let mut store = self.antigravity_load()?;
-        let text = read_text(path)?;
-        let mut settings = parse_settings(text.as_deref())?;
-        // Between providers, the record of the login's settings stays.
-        if store.settings_record.is_none() {
-            store.settings_record = Some(SettingsRecord {
-                model_provider: settings.get(MODEL_PROVIDER).cloned(),
-            });
-        }
-        settings.insert(MODEL_PROVIDER.into(), GEMINI.into());
-        put_text(path, Some(&render_settings(&settings, text.as_deref())?))?;
+        let applied = store.settings_provider.is_some() || store.settings_record.is_some();
+        let record = store.settings_record.take();
+        let previous_settings = leave_settings(path, record, applied)?;
         store.settings_provider = Some(provider_id.to_owned());
         if let Err(error) = self.antigravity_save(&store) {
-            let _ = put_text(path, text.as_deref());
+            if let Some(previous) = previous_settings {
+                let _ = put_text(path, previous.as_deref());
+            }
             return Err(error);
         }
         Ok(())

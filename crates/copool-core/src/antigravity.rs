@@ -820,7 +820,9 @@ impl Application {
             .accounts
             .iter()
             .map(|a| {
-                let current = !api && store.current_account_id.as_deref() == Some(a.id.as_str());
+                let current = !api
+                    && provider.is_none()
+                    && store.current_account_id.as_deref() == Some(a.id.as_str());
                 Logins::<AntigravityLogins>::summary(a, current)
             })
             .chain(self.provider_cards(Pool::Antigravity, provider)?)
@@ -839,11 +841,21 @@ impl Application {
             .chain(self.provider_cards(Pool::Antigravity, None)?)
             .collect())
     }
-    /// The provider agy uses: on the Gemini API, the provider last applied;
-    /// else none, its login.
+    /// The provider agy uses: the local proxy when Copool's `.env` block sets
+    /// `CLOUD_CODE_URL` (off Gemini API mode), or on the Gemini API, the
+    /// Sub2api/CLIProxyAPI provider last applied; else none, its login.
     fn antigravity_provider<'a>(&self, store: &'a Store) -> Option<&'a str> {
-        let api = sub2api::api_key_mode(&self.antigravity_settings_path());
-        store.settings_provider.as_deref().filter(|_| api)
+        let path = self.antigravity_settings_path();
+        let api = sub2api::api_key_mode(&path);
+        match store.settings_provider.as_deref() {
+            Some(proxy::LOCAL_PROXY_PROVIDER_ID)
+                if !api && sub2api::has_local_proxy_block(&path) =>
+            {
+                Some(proxy::LOCAL_PROXY_PROVIDER_ID)
+            }
+            Some(id) if id != proxy::LOCAL_PROXY_PROVIDER_ID && api => Some(id),
+            _ => None,
+        }
     }
     /// The provider agy uses now, if any.
     fn antigravity_provider_in_use(&self) -> Option<String> {

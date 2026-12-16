@@ -3458,13 +3458,18 @@ async fn antigravity_local_proxy_config_activates_and_restores_settings_and_env(
     let settings = h._dir.path().join("agy/settings.json");
     let env = h._dir.path().join(".env");
     let original = "{\n  \"theme\": \"dark\"\n}\n";
-    let env_original = "USER_VAR='keep'\n";
+    let env_original = concat!(
+        "AGY_LLM_GATEWAY_PROXY_URL=http://127.0.0.1:8787\n",
+        "CLOUD_CODE_URL=http://127.0.0.1:8787/antigravity\n",
+        "AICODE_ENDPOINT_URL=\"${CLOUD_CODE_URL}/https://aicode.googleapis.com\"\n",
+        "USER_INFO_OVERRIDE_URL=\"${CLOUD_CODE_URL}/https://www.googleapis.com/oauth2/v2/userinfo\"\n",
+    );
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
     fs::write(&settings, original).unwrap();
     fs::write(&env, env_original).unwrap();
     h.app.set_antigravity_settings(settings.clone());
     h.app.set_antigravity_shell_rc(h._dir.path().join("zshrc"));
-    // Simulate a shell that loads `~/.gemini/.env`.
+    // Simulate a shell that loads `~/.gemini/.env` top-to-bottom.
     let env_for_shell = env.clone();
     h.app
         .set_antigravity_environment(Arc::new(move |names: &[&str], now: bool| {
@@ -3492,16 +3497,322 @@ async fn antigravity_local_proxy_config_activates_and_restores_settings_and_env(
         .await
         .unwrap();
     assert!(h.app.antigravity_local_proxy_active());
+    // Must stay off modelProvider=gemini so agy uses Cloud Code mode (loopback bypass).
     let applied: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
-    assert_eq!(applied["modelProvider"], "gemini");
+    assert!(applied.get("modelProvider").is_none());
     assert_eq!(applied["theme"], "dark");
     let env_text = fs::read_to_string(&env).unwrap();
-    assert!(env_text.contains("USER_VAR='keep'"));
-    assert!(env_text.contains("GEMINI_API_KEY='cpk_test_agy'"));
-    assert!(env_text.contains("GOOGLE_GEMINI_BASE_URL='http://127.0.0.1:8789/antigravity'"));
+    assert!(env_text.contains("AGY_LLM_GATEWAY_PROXY_URL=http://127.0.0.1:8787"));
+    assert!(env_text.contains("CLOUD_CODE_URL='http://127.0.0.1:8789/antigravity/k/cpk_test_agy'"));
+    assert!(!env_text.contains("GEMINI_API_KEY="));
+    assert!(!env_text.contains("GOOGLE_GEMINI_BASE_URL="));
 
     h.app.antigravity_deactivate_local_proxy().await.unwrap();
     assert!(!h.app.antigravity_local_proxy_active());
     assert_eq!(fs::read_to_string(&settings).unwrap(), original);
     assert_eq!(fs::read_to_string(&env).unwrap(), env_original);
+
+    // Activating from Gemini API mode (e.g. after Sub2api) removes modelProvider=gemini.
+    fs::write(
+        &settings,
+        "{\n  \"theme\": \"dark\",\n  \"modelProvider\": \"gemini\"\n}\n",
+    )
+    .unwrap();
+    h.app
+        .antigravity_activate_local_proxy("http://127.0.0.1:8789/antigravity", "cpk_test_agy")
+        .await
+        .unwrap();
+    assert!(h.app.antigravity_local_proxy_active());
+    let applied: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    assert!(applied.get("modelProvider").is_none());
+    h.app.antigravity_deactivate_local_proxy().await.unwrap();
+    assert!(!h.app.antigravity_local_proxy_active());
+}
+
+#[tokio::test]
+async fn antigravity_cloud_code_proxy_streams_fails_over_and_wraps_sub2api() {
+    use axum::{
+        http::{HeaderMap, StatusCode},
+        response::IntoResponse,
+        routing::post,
+        Json, Router,
+    };
+    let h = harness(true).await;
+    let app = h.app.into_shared();
+    let now = now_unix_seconds();
+
+    // Seed two official subscription accounts (alice and bob) and one Sub2api provider.
+    app.antigravity_import_json(&login_of("alice", "access-alice", now + 3600).to_string())
+        .await
+        .unwrap();
+    app.antigravity_import_json(&login_of("bob", "access-bob", now + 3600).to_string())
+        .await
+        .unwrap();
+
+    let seen_calls = Arc::new(std::sync::Mutex::new(Vec::<(String, String, String)>::new()));
+    let calls_cloud = Arc::clone(&seen_calls);
+    let calls_sub2api = Arc::clone(&seen_calls);
+
+    // Mock upstream: serves both Cloud Code (/:rpc) and Sub2api (/antigravity/v1beta/*).
+    let router = Router::new()
+        .route(
+            "/:rpc",
+            post({
+                let calls = Arc::clone(&calls_cloud);
+                move |axum::extract::Path(rpc): axum::extract::Path<String>,
+                      headers: HeaderMap,
+                      Json(body): Json<Value>| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        let auth = headers["authorization"].to_str().unwrap().to_owned();
+                        if rpc == "v1internal:loadCodeAssist" {
+                            calls.lock().unwrap().push((
+                                "loadCodeAssist".into(),
+                                auth,
+                                body.to_string(),
+                            ));
+                            return Json(json!({
+                                "cloudaicompanionProject": "proj-upstream",
+                                "currentTier": {"id": "standard-tier"}
+                            }))
+                            .into_response();
+                        }
+                        if rpc == "v1internal:streamGenerateContent" {
+                            let project = body["project"].as_str().unwrap_or("").to_owned();
+                            calls.lock().unwrap().push((
+                                "streamGenerateContent".into(),
+                                auth.clone(),
+                                project,
+                            ));
+                            // First account (alice) hits 429 quota exceeded -> trigger failover.
+                            if auth == "Bearer access-alice" {
+                                return (
+                                    StatusCode::TOO_MANY_REQUESTS,
+                                    Json(json!({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota"}})),
+                                )
+                                    .into_response();
+                            }
+                            // Second account (bob) succeeds with Cloud Code SSE envelope.
+                            let sse = format!(
+                                "data: {}\n\n",
+                                json!({"response": {"candidates": [{"content": {"parts": [{"text": "from-bob"}]}, "finishReason": "STOP"}]}})
+                            );
+                            return (
+                                StatusCode::OK,
+                                [("content-type", "text/event-stream")],
+                                sse,
+                            )
+                                .into_response();
+                        }
+                        StatusCode::NOT_FOUND.into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/antigravity/v1beta/models/:operation",
+            post({
+                let calls = Arc::clone(&calls_sub2api);
+                move |axum::extract::Path(operation): axum::extract::Path<String>,
+                      headers: HeaderMap,
+                      Json(body): Json<Value>| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        assert_eq!(operation, "gemini-4-neon-medium:streamGenerateContent");
+                        assert_eq!(headers["x-goog-api-key"], "sub2api-upstream-key");
+                        assert!(headers.get("authorization").is_none());
+                        calls.lock().unwrap().push((
+                            "sub2api-stream".into(),
+                            "x-goog-api-key".into(),
+                            body["contents"][0]["parts"][0]["text"]
+                                .as_str()
+                                .unwrap_or("")
+                                .to_owned(),
+                        ));
+                        let sse = format!(
+                            "data: {}\n\n",
+                            json!({"candidates": [{"content": {"parts": [{"text": "from-sub2api"}]}, "finishReason": "STOP"}]})
+                        );
+                        (
+                            StatusCode::OK,
+                            [("content-type", "text/event-stream")],
+                            sse,
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    // Give alice higher remaining quota and mark her current so she is tried first.
+    let mut store = app.antigravity_load().unwrap();
+    let mut alice_id = None;
+    for account in &mut store.accounts {
+        account.first_request_pending = false;
+        let is_alice = pool_login::antigravity::access_token(&account.document).as_deref()
+            == Some("access-alice");
+        if is_alice {
+            alice_id = Some(account.id.clone());
+        }
+        account.own.project = Some(if is_alice { "proj-alice" } else { "proj-bob" }.into());
+        account.usage = Some(
+            serde_json::from_value(json!({
+                "fetchedAt": now,
+                "fiveHourWindow": {
+                    "usedPercent": if is_alice { 10.0 } else { 50.0 },
+                    "windowSeconds": 18000,
+                    "resetAt": now + 3600
+                }
+            }))
+            .unwrap(),
+        );
+    }
+    store.current_account_id = alice_id;
+    app.antigravity_save(&store).unwrap();
+    app.set_antigravity_environment(Arc::new(|names, _| {
+        names
+            .iter()
+            .map(|name| (*name == "RELAY_KEY").then(|| "sub2api-upstream-key".to_owned()))
+            .collect()
+    }));
+
+    let mut storage = app.proxy_storage(Pool::Antigravity);
+    storage.upstream_base_url = Some(base.clone());
+    let status = crate::proxy_service::start_api_proxy_with_runtime(
+        &storage,
+        &app.state.antigravity_api_proxy,
+        Some(0),
+        "127.0.0.1",
+    )
+    .await
+    .unwrap();
+    let proxy_base = status.base_url.unwrap();
+    let api_key = status.api_key.unwrap();
+    let client = reqwest::Client::new();
+
+    // 1. Wrong path key is rejected with 401.
+    let unauth = client
+        .post(format!(
+            "{proxy_base}/k/wrong-key/v1internal:loadCodeAssist"
+        ))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+
+    // 2. Control RPC (loadCodeAssist) forwards with official candidate's token.
+    let lca = client
+        .post(format!(
+            "{proxy_base}/k/{api_key}/v1internal:loadCodeAssist"
+        ))
+        .header("authorization", "Bearer caller-oauth-should-not-leak")
+        .json(&json!({"metadata": {"ideType": "ANTIGRAVITY"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lca.status(), 200);
+    assert_eq!(
+        lca.json::<Value>().await.unwrap()["cloudaicompanionProject"],
+        "proj-upstream"
+    );
+
+    // 3. streamGenerateContent: alice returns 429, proxy fails over to bob and rewrites project.
+    let resp = client
+        .post(format!(
+            "{proxy_base}/k/{api_key}/v1internal:streamGenerateContent?alt=sse"
+        ))
+        .header("authorization", "Bearer caller-oauth-should-not-leak")
+        .json(&json!({
+            "project": "stale-caller-project",
+            "model": "gemini-4-neon-medium",
+            "request": {"contents": [{"role": "user", "parts": [{"text": "hello"}]}]}
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("from-bob"), "unexpected body: {body}");
+
+    // Verify alice got proj-alice, bob got proj-bob, and caller's token never leaked.
+    {
+        let log = seen_calls.lock().unwrap();
+        assert!(log.iter().any(|(m, a, p)| m == "streamGenerateContent"
+            && a == "Bearer access-alice"
+            && p == "proj-alice"));
+        assert!(log.iter().any(|(m, a, p)| m == "streamGenerateContent"
+            && a == "Bearer access-bob"
+            && p == "proj-bob"));
+        assert!(log
+            .iter()
+            .all(|(_, a, _)| !a.contains("caller-oauth-should-not-leak")));
+    }
+
+    // 4. Replace official accounts with a Sub2api provider: verify synthetic control RPCs
+    //    and Sub2api v1beta -> v1internal SSE wrapping.
+    let mut store = app.antigravity_load().unwrap();
+    store.accounts.clear();
+    store.providers.push(
+        serde_json::from_value(json!({
+            "id": "relay",
+            "name": "relay",
+            "baseURL": base,
+            "apiKeyVariable": "RELAY_KEY",
+            "importedAccountIDs": [7],
+            "cachedAccounts": [{
+                "id": 7,
+                "name": "sub2api-acc",
+                "accountType": "oauth",
+                "status": "active"
+            }]
+        }))
+        .unwrap(),
+    );
+    app.antigravity_save(&store).unwrap();
+
+    let synth_lca = client
+        .post(format!(
+            "{proxy_base}/k/{api_key}/v1internal:loadCodeAssist"
+        ))
+        .json(&json!({"metadata": {"ideType": "ANTIGRAVITY"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(synth_lca.status(), 200);
+    assert_eq!(
+        synth_lca.json::<Value>().await.unwrap()["cloudaicompanionProject"],
+        "copool-proxy"
+    );
+
+    let sub_resp = client
+        .post(format!(
+            "{proxy_base}/k/{api_key}/v1internal:streamGenerateContent?alt=sse"
+        ))
+        .json(&json!({
+            "project": "copool-proxy",
+            "model": "gemini-4-neon-medium",
+            "request": {"contents": [{"role": "user", "parts": [{"text": "via-sub2api"}]}]}
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sub_resp.status(), 200);
+    let sub_body = sub_resp.text().await.unwrap();
+    // Sub2api returned raw Gemini candidate; Copool must wrap it in {"response": ...}.
+    let data_line = sub_body
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .expect("SSE data line");
+    let parsed: Value = serde_json::from_str(data_line).unwrap();
+    assert_eq!(
+        parsed["response"]["candidates"][0]["content"]["parts"][0]["text"],
+        "from-sub2api"
+    );
+
+    app.stop_proxy(Pool::Antigravity).await.unwrap();
 }

@@ -468,10 +468,16 @@ pub(crate) async fn start_api_proxy_with_runtime(
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let router = Router::new().route("/health", get(health_handler));
     let router = match storage.pool {
-        Pool::Antigravity => router.route(
-            "/antigravity/v1beta/models/:operation",
-            post(antigravity::handle),
-        ),
+        Pool::Antigravity => router
+            .route(
+                "/antigravity/v1beta/models/:operation",
+                post(antigravity::handle),
+            )
+            .route(
+                "/antigravity/k/:key/:rpc",
+                post(antigravity::handle_cloud_keyed),
+            )
+            .route("/antigravity/:rpc", post(antigravity::handle_cloud)),
         Pool::Codex => router
             .route("/v1/models", get(models_handler))
             .route("/v1/chat/completions", post(chat_completions_handler))
@@ -952,7 +958,7 @@ async fn unsupported_proxy_handler(
 
     let supported = match context.storage.pool {
         Pool::Antigravity => {
-            "POST /antigravity/v1beta/models/{model}:streamGenerateContent or :generateContent"
+            "POST /antigravity/v1beta/models/{model}:streamGenerateContent, :generateContent, or /antigravity/k/{key}/v1internal:{method}"
         }
         Pool::Codex => "GET /v1/models, POST /v1/chat/completions and POST /v1/responses",
         Pool::Claude => "POST /anthropic/v1/messages and POST /anthropic/v1/messages/count_tokens",
@@ -1748,6 +1754,8 @@ fn map_text_settings(root: &mut Map<String, Value>, text: &Value) {
 enum Outbound<'a> {
     Codex(&'a Value),
     Antigravity(&'a antigravity::Generate),
+    AntigravityCloud(&'a antigravity::CloudRequest),
+    AntigravityCloudControl(&'a antigravity::CloudRequest),
     Claude { path: &'a str, body: &'a Bytes },
 }
 
@@ -1781,6 +1789,12 @@ async fn send_over_candidates(
             let forwarded = match outbound {
                 Outbound::Antigravity(generate) => {
                     antigravity::forward(context, &candidate, generate).await
+                }
+                Outbound::AntigravityCloud(request) => {
+                    antigravity::forward_cloud(context, &candidate, request).await
+                }
+                Outbound::AntigravityCloudControl(request) => {
+                    antigravity::forward_cloud_control(context, &candidate, request).await
                 }
                 Outbound::Codex(payload) => {
                     forward_codex_request_with_candidate(context, &candidate, headers, payload)

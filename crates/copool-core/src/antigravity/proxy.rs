@@ -263,8 +263,9 @@ impl Application {
         self.antigravity_load()
             .is_ok_and(|store| self.antigravity_provider(&store) == Some(LOCAL_PROXY_PROVIDER_ID))
     }
-    /// Configures agy (`settings.json` + `~/.gemini/.env`) to route through
-    /// Copool's local API proxy.
+    /// Configures agy (`~/.gemini/.env` + `settings.json`) to route Cloud Code
+    /// requests through Copool's local API proxy via `CLOUD_CODE_URL`, keeping
+    /// `AGY_LLM_GATEWAY_PROXY_URL` and other non-model settings untouched.
     pub(crate) async fn antigravity_activate_local_proxy(
         &self,
         base_url: &str,
@@ -275,12 +276,10 @@ impl Application {
         if !sub2api::quotable(base_url) || !sub2api::quotable(api_key) {
             return Err("Proxy URL or API key missing".into());
         }
+        let cloud_code_url = format!("{base_url}/k/{api_key}");
         let _op = self.antigravity.logins.operations.lock().await;
         let path = self.antigravity_settings_path();
-        let lines = vec![
-            format!("{}='{api_key}'", sub2api::API_KEY),
-            format!("{}='{base_url}'", sub2api::BASE_URL),
-        ];
+        let lines = vec![format!("{}='{cloud_code_url}'", sub2api::CLOUD_CODE_URL)];
         let environment = self.antigravity.environment.read().unwrap().clone();
         let changes = sub2api::BRIDGE
             .put(
@@ -288,15 +287,12 @@ impl Application {
                 &lines,
                 self.antigravity_shell_rc(),
                 environment,
-                &[
-                    Expect::Address(sub2api::BASE_URL, base_url),
-                    Expect::Exact(sub2api::API_KEY, api_key),
-                ],
+                &[Expect::Address(sub2api::CLOUD_CODE_URL, &cloud_code_url)],
                 sub2api::ENV_NOT_LOADED,
             )
             .await?;
         let applied = self
-            .antigravity_apply_gemini_provider(&path, LOCAL_PROXY_PROVIDER_ID)
+            .antigravity_apply_local_proxy_provider(&path, LOCAL_PROXY_PROVIDER_ID)
             .await;
         if applied.is_err() {
             changes.undo();
