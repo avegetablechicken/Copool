@@ -173,10 +173,12 @@
     function surface(source, target, geometry) {
       const { backgroundColor, boxShadow } = getComputedStyle(source);
       target.animate([{ backgroundColor, boxShadow, ...geometry }, {}], timing);
-      const oldButton = source.querySelector(":scope > :first-child > .card-edit");
-      const newButton = target.querySelector(":scope > :first-child > .card-edit");
-      if (oldButton && newButton)
-        newButton.animate([{ opacity: getComputedStyle(oldButton).opacity }, {}], timing);
+      for (const selector of [":scope > :first-child > .card-edit", ":scope > .account-footer .card-refresh"]) {
+        const oldButton = source.querySelector(selector);
+        const newButton = target.querySelector(selector);
+        if (oldButton && newButton)
+          newButton.animate([{ opacity: getComputedStyle(oldButton).opacity }, {}], timing);
+      }
     }
 
     let transform;

@@ -1065,6 +1065,22 @@ main > section.page-leaving {
   pointer-events: none;
 }
 
+/* A card's refresh button appears on the focused card, staying visible
+   while it spins. */
+.account .card-refresh {
+  transition: opacity 150ms ease;
+}
+
+.account .card-refresh:not(.spinning) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.account:is(:hover, .hover-hold, :has(:focus-visible)) .card-refresh {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 /* Account cards and compact rows lift relative to their group. */
 :where(:root:not(.is-reordering) #accounts) :is([data-reorder-id], [data-card-id]):not(.reorder-raised) {
   scale: 1;
