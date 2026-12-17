@@ -374,7 +374,7 @@ pub struct Application {
 }
 /// A switch's turn at its effects ([`Application::switch_turn`]).
 pub(crate) struct SwitchTurn<'a>(#[allow(dead_code)] tokio::sync::MutexGuard<'a, ()>);
-pub(crate) struct RefreshGuard<'a> {
+pub struct RefreshGuard<'a> {
     app: &'a Application,
     id: String,
 }
@@ -489,6 +489,23 @@ impl Application {
             app: self,
             id: id.into(),
         }
+    }
+    /// Marks an explicit whole-pool refresh (toolbar button or CLI) so an
+    /// open panel spins its pool refresh control; background rounds do not.
+    pub(crate) fn begin_pool_refresh(&self, pool: Pool) -> RefreshGuard<'_> {
+        self.begin_refresh(&format!("pool:{}", pool.name()))
+    }
+    /// Marks a card's login renewal so an open panel shows its renewing state.
+    pub(crate) fn begin_renew(&self, id: &str) -> RefreshGuard<'_> {
+        self.begin_refresh(&format!("renew:{id}"))
+    }
+    /// Marks a card saying hi so an open panel shows its greeting state.
+    pub(crate) fn begin_hi_sent(&self, id: &str) -> RefreshGuard<'_> {
+        self.begin_refresh(&format!("hi:sent:{id}"))
+    }
+    /// Marks a card waiting for its greeting's usage window to appear.
+    pub fn begin_hi_received(&self, id: &str) -> RefreshGuard<'_> {
+        self.begin_refresh(&format!("hi:received:{id}"))
     }
     pub fn on_change(&self, callback: Arc<dyn Fn() + Send + Sync>) {
         *self.changes.write().unwrap() = Some(callback);

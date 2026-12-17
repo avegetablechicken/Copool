@@ -9,6 +9,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 copool-core = { path = "../crates/copool-core" }
+copool-cli = { path = "../crates/copool-cli" }
 tokio = { version = "1", features = ["sync"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -24,6 +25,10 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSData", "NSDictionary", "NSError", "NSString", "NSGeometry", "NSProcessInfo"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSFontDescriptor", "NSMenu", "NSMenuItem", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "NSEvent", "block2", "objc2-core-foundation"] }
+
+# The command line's output reaches the terminal it was started from.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 base64 = "0.22"

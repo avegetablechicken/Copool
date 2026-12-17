@@ -180,7 +180,9 @@ pub fn fit(app: &AppHandle, height: f64) {
     let panel = state(app);
     *panel.content_height.lock().unwrap() = Some(height);
     if let Some(w) = window(app) {
-        layout(&w, &panel, false);
+        if w.is_visible().unwrap_or(false) {
+            layout(&w, &panel, false);
+        }
     }
 }
 

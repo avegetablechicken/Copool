@@ -61,6 +61,25 @@ python3 scripts/build_rust_desktop.py       # macOS: locally signed Copool.app; 
 python3 scripts/restart_copool.py --app …    # restart the copy at that path / 重启该位置的 Copool
 ```
 
+## Command Line / 命令行
+
+```bash
+copool accounts codex                     # list a pool's accounts; * is the one in use / 列出账号
+copool login claude                       # sign in with a browser and add the account / 浏览器登录并添加账号
+copool import antigravity --current       # import the tool's current login / 导入工具当前登录
+copool import grok accounts.json          # import exported logins (- reads stdin) / 导入 JSON
+copool switch codex alice@example.com     # switch the active account, or a provider by its name (or --smart) / 切换激活账号或提供方
+copool refresh codex                      # ask the pool's usage (or one account's, or a provider's) / 刷新用量
+copool renew claude alice@example.com     # renew an account's login now / 立即续期
+copool greet antigravity alice@example.com  # say hi so its usage windows start (waits until shown; --no-wait) / 打招呼
+copool proxy codex --port 8787            # start the pool's API proxy (--stop, --status) / 打开号池代理
+copool proxy codex --activate             # point Codex at the pool's proxy (--deactivate) / 让工具走号池代理
+```
+
+Build it with `cargo build -p copool-cli --release --locked` (`target/release/copool`), or run the app's own executable with a command, e.g. `Copool.app/Contents/MacOS/copool-desktop help`. It works on the app's data directory; while the app (or a `copool proxy` running in a terminal) has it open, the commands run in the app, which shows their changes at once, and `copool proxy` starts the proxy in the app (`--stop` / `--status`). Over SSH, `copool login` prints the sign-in address; open it anywhere and paste back the address the browser ends on. For zsh completion (commands, pools, options, and the pool's accounts for `copool switch`), save `copool completion zsh` as `_copool` in your own completions directory on `$fpath` (e.g. `~/.zsh/completions/_copool` or, with oh-my-zsh, `~/.oh-my-zsh/custom/completions/_copool`) and start a new shell.
+
+可用 `cargo build -p copool-cli --release --locked` 构建（`target/release/copool`），或给应用自身的可执行文件加命令运行，如 `Copool.app/Contents/MacOS/copool-desktop help`。命令行使用应用的数据目录；应用（或终端中运行的 `copool proxy`）打开着它时，命令交给应用执行，面板立即显示变化，`copool proxy` 则在应用中启动代理（`--stop` / `--status` 停止或查看）。经 SSH 登录时，`copool login` 会打印登录地址，在任意浏览器打开后把最后停留的地址粘贴回终端即可。zsh 补全（命令、池、选项，以及 `copool switch` 时该池的账号）：将 `copool completion zsh` 的输出保存为 `$fpath` 中你自己的补全目录下的 `_copool`（例如 `~/.zsh/completions/_copool`，使用 oh-my-zsh 时可保存到 `~/.oh-my-zsh/custom/completions/_copool`），然后开新终端。
+
 See [docs/rust-cross-platform.md](docs/rust-cross-platform.md) for details, data locations and validation status.
 
 详细说明、数据目录与验证情况见 [docs/rust-cross-platform.md](docs/rust-cross-platform.md)。
@@ -68,6 +87,7 @@ See [docs/rust-cross-platform.md](docs/rust-cross-platform.md) for details, data
 ## Project Structure / 项目结构
 
 - `crates/copool-core`: accounts, usage, switching, proxy, tunnel, remote servers and settings; the Claude Code pool in `src/claude.rs` and its Sub2api in `src/claude/sub2api.rs`; the Antigravity pool in `src/antigravity.rs` and its Sub2api in `src/antigravity/sub2api.rs`; the Grok pool in `src/grok.rs` and its Sub2api in `src/grok/sub2api.rs`; what every unofficial provider (Sub2api, CLIProxyAPI) does with its cards in `src/provider_accounts.rs` and `src/provider_registry.rs`, CLIProxyAPI's management API in `src/cliproxyapi.rs` and each pool's relayed usage in `src/<pool>/cliproxyapi.rs`
+- `crates/copool-cli`: the command line (`copool`), also run by the app's executable when given a command
 - `desktop`: Tauri shell (`src`), web UI (`ui`), UI tests (`tests`), macOS widget (`widget`)
 - `resources/proxyd-src`: proxy engine shared by the core and the standalone remote daemon
 - `resources/proxyd-prebuilt*`: prebuilt Linux daemons for remote deployment

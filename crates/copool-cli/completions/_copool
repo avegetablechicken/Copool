@@ -1,0 +1,153 @@
+#compdef copool copool-desktop
+
+# Completion for Copool's command line (`copool help`), and for the app's
+# executable given a command. Install it in your own completions directory
+# on $fpath, for example:
+#
+#   mkdir -p ~/.zsh/completions
+#   copool completion zsh > ~/.zsh/completions/_copool
+#   # ensure `fpath=(~/.zsh/completions $fpath)` appears before `compinit`
+#
+# With oh-my-zsh, save to ~/.oh-my-zsh/custom/completions/_copool instead
+# (already on $fpath). Start a new shell after saving. Accounts complete
+# from `copool accounts <pool>`, which the running app answers.
+
+# The pools; for a proxy or a greeting, those with one (not Grok).
+_copool_pools() {
+  local -a pools=(
+    'codex:Codex'
+    'claude:Claude Code'
+    'antigravity:Antigravity (agy)'
+    'grok:Grok'
+  )
+  [[ $words[1] == (proxy|greet) ]] && pools=(${pools:#grok:*})
+  _describe -t pools pool pools "$@"
+}
+
+# The pool named on the line: the first word after the command that is not
+# an option.
+_copool_pool_word() {
+  local word
+  for word in ${words[2,CURRENT-1]}; do
+    [[ $word == -* ]] || { print -r -- $word; return }
+  done
+}
+
+# The pool's accounts and providers by id, described as `copool accounts`
+# lists them; for a greeting, which one card says, a provider's accounts
+# too, as <provider id>#<n>.
+_copool_accounts() {
+  local cards=0
+  [[ $words[1] == greet ]] && cards=1
+  local pool=$(_copool_pool_word) line name id
+  [[ -n $pool ]] || return 1
+  local -a accounts
+  for line in ${(f)"$(_call_program accounts ${(q)_copool_command} accounts ${(q)pool} 2>/dev/null)"}; do
+    case $line in
+      ('    id: '*)
+        id=${${line#    id: }//:/\\:}
+        [[ -n $name ]] && accounts+=("$id:$name") ;;
+      ('    #'[0-9]*)
+        local card=${line#    }
+        (( cards )) && [[ -n $id ]] &&
+          accounts+=("$id${card%% *}:${name%%  \[*} ${card%% *}  ${card#* }") ;;
+      ([\ *]\ [^\ ]*) name=${line[3,-1]} id= ;;
+    esac
+  done
+  _describe -t accounts account accounts "$@"
+}
+
+_copool() {
+  # The command as typed, an alias spelled out, to ask for accounts with.
+  local -a _copool_command=(${words[1]})
+  (( $+aliases[$words[1]] )) && _copool_command=(${(Q)${(z)aliases[$words[1]]}})
+
+  local curcontext=$curcontext state state_descr line ret=1
+  local -A opt_args
+  _arguments -C \
+    '1:command:->command' \
+    '*::argument:->argument' && ret=0
+
+  case $state in
+    (command)
+      local -a commands=(
+        "accounts:list a pool's accounts"
+        'login:sign in and add an account'
+        'import:import the current login, or exported logins'
+        "switch:give the pool's tool an account or provider"
+        "refresh:ask a pool's, an account's or a provider's usage"
+        "renew:renew an account's login now"
+        'greet:say hi with an account so that its usage windows start'
+        "proxy:run the pool's API proxy, or point its tool at it"
+        'completion:print a shell completion script'
+        'help:show usage'
+        'version:show the version'
+      )
+      _describe -t commands command commands && ret=0
+      ;;
+    (argument)
+      curcontext=${curcontext%:*:*}:copool-$words[1]:
+      case $words[1] in
+        (accounts|list)
+          _arguments \
+            '1:pool:_copool_pools' \
+            "--refresh[ask every account's usage first]" \
+            '--json[print JSON]' && ret=0
+          ;;
+        (login)
+          _arguments \
+            '1:pool:_copool_pools' \
+            '--workspace=[pin a Codex sign-in to a ChatGPT workspace]:workspace id:' \
+            '--no-browser[print the sign-in address without opening a browser]' && ret=0
+          ;;
+        (import)
+          _arguments \
+            '1:pool:_copool_pools' \
+            '(2)--current[import the login the tool uses now]' \
+            '(--current)2:JSON file, or - for standard input:_files' && ret=0
+          ;;
+        (switch)
+          _arguments \
+            '1:pool:_copool_pools' \
+            '(--smart)2:account:_copool_accounts' \
+            '(2)--smart[switch to the account with the most quota left]' \
+            '--json[print JSON]' && ret=0
+          ;;
+        (proxy)
+          _arguments \
+            '1:pool:_copool_pools' \
+            '(--stop --status --deactivate)--activate[point the tool at the proxy, starting it first]' \
+            '(--stop --status --activate --port)--deactivate[point the tool back at its own login]' \
+            '(--status --activate --deactivate --port)--stop[stop the proxy]' \
+            '(--stop --activate --deactivate --port)--status[show the proxy and whether the tool uses it]' \
+            '(--stop --status --deactivate)--port=[save and run the proxy on this port]:port:' && ret=0
+          ;;
+        (refresh)
+          _arguments \
+            '1:pool:_copool_pools' \
+            '2:account:_copool_accounts' \
+            '--json[print JSON]' && ret=0
+          ;;
+        (renew)
+          _arguments \
+            '1:pool:_copool_pools' \
+            '2:account:_copool_accounts' && ret=0
+          ;;
+        (greet)
+          _arguments \
+            '1:pool:_copool_pools' \
+            '2:account:_copool_accounts' \
+            '(--third-party)--own[greet only the card'"'"'s own pool]' \
+            '(--own)--third-party[greet only the card'"'"'s third-party pool]' \
+            "--no-wait[don't wait for the usage to show the windows started]" && ret=0
+          ;;
+        (completion)
+          _arguments '1:shell:(zsh)' && ret=0
+          ;;
+      esac
+      ;;
+  esac
+  return ret
+}
+
+_copool "$@"

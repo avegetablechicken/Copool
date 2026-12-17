@@ -690,6 +690,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "copool-cli"
+version = "0.1.0"
+dependencies = [
+ "copool-core",
+ "libc",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "copool-core"
 version = "0.1.0"
 dependencies = [
@@ -728,6 +739,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "chrono",
+ "copool-cli",
  "copool-core",
  "gdk",
  "gtk",
@@ -743,6 +755,7 @@ dependencies = [
  "tokio",
  "uuid",
  "webkit2gtk",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

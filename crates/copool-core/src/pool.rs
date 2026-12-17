@@ -415,6 +415,7 @@ impl Application {
         if provider_accounts::is_card(pool, id) {
             return Err("Token renewal is not available for this account".into());
         }
+        let _renew_activity = self.begin_renew(id);
         let failed = self.ops(pool).login_failed(id).await?;
         self.release_new_accounts(pool, Some(id)).await?;
         let mut renewed = false;
@@ -459,6 +460,7 @@ impl Application {
         }
         self.refuse_deleted(pool, id).await?;
         let _greeting = self.begin_greeting(pool, id)?;
+        let _hi_activity = self.begin_hi_sent(id);
         if provider_accounts::is_card(pool, id) {
             return self.say_hi_through_provider(pool, id, third_party).await;
         }
@@ -495,6 +497,7 @@ impl Application {
     /// access background work does not, and lets new accounts contact
     /// upstream.
     pub async fn refresh_now(&self, pool: Pool, id: Option<&str>) -> Result<()> {
+        let _pool_activity = id.is_none().then(|| self.begin_pool_refresh(pool));
         let _ = self.authorize(pool).await;
         self.release_new_accounts(pool, id).await?;
         match id {
@@ -599,6 +602,12 @@ impl Application {
             self.background_fast(Pool::Grok),
             self.clone().background_greetings()
         );
+    }
+    /// One pool's background refresh rounds alone, without the other
+    /// pools', their proxies or greetings: what a proxy run from the command
+    /// line keeps its usage fresh with.
+    pub async fn background_refresh(&self, pool: Pool) {
+        tokio::join!(self.background_pool(pool), self.background_fast(pool));
     }
     async fn background_pool(&self, pool: Pool) {
         let mut tick = 0u64;

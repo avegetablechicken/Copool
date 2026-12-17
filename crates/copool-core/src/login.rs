@@ -19,10 +19,35 @@ fn nonce() -> String {
         .concat(),
     )
 }
+/// Where the sign-in's authorization code is sent, once: by the callback
+/// listener, or by a callback URL pasted in (`Login::complete`).
+type CodeSender = Arc<Mutex<Option<oneshot::Sender<Result<String, String>>>>>;
+/// A callback's authorization code, or the error it reports; none when its
+/// state is not the sign-in's.
+fn callback_result(
+    params: &HashMap<String, String>,
+    state: &str,
+) -> Option<Result<String, String>> {
+    if params.get("state").map(String::as_str) != Some(state) {
+        return None;
+    }
+    Some(
+        if let Some(code) = params.get("code").filter(|c| !c.is_empty()) {
+            Ok(code.clone())
+        } else {
+            Err(params
+                .get("error_description")
+                .or_else(|| params.get("error"))
+                .cloned()
+                .unwrap_or("Missing authorization code".into()))
+        },
+    )
+}
 pub struct Login {
     pub url: String,
     pub id: String,
     receiver: Mutex<Option<oneshot::Receiver<Result<String, String>>>>,
+    sender: CodeSender,
     cancel: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
     verifier: String,
@@ -43,6 +68,10 @@ impl Login {
     }
     pub fn workspace(&self) -> Option<&str> {
         self.workspace.as_deref()
+    }
+    /// The address the browser is sent back to, which `complete` takes.
+    pub fn redirect(&self) -> &str {
+        &self.redirect
     }
     /// A browser sign-in to the pool's service; a Codex one may be pinned to
     /// a workspace.
@@ -199,28 +228,20 @@ impl Login {
         pool: Pool,
     ) -> Arc<Self> {
         let (sender, receiver) = oneshot::channel();
-        let sender = Arc::new(Mutex::new(Some(sender)));
+        let sender: CodeSender = Arc::new(Mutex::new(Some(sender)));
+        let listener_sender = sender.clone();
         let expected = state.clone();
         let router = Router::new().route(
             path,
             get(move |Query(params): Query<HashMap<String, String>>| {
-                let sender = sender.clone();
+                let sender = listener_sender.clone();
                 let state = expected.clone();
                 async move {
-                    if params.get("state") != Some(&state) {
+                    let Some(result) = callback_result(&params, &state) else {
                         return (
                             StatusCode::BAD_REQUEST,
                             Html("Invalid OAuth state. Return to Copool and retry."),
                         );
-                    }
-                    let result = if let Some(code) = params.get("code").filter(|c| !c.is_empty()) {
-                        Ok(code.clone())
-                    } else {
-                        Err(params
-                            .get("error_description")
-                            .or_else(|| params.get("error"))
-                            .cloned()
-                            .unwrap_or("Missing authorization code".into()))
                     };
                     let ok = result.is_ok();
                     if let Some(tx) = sender.lock().await.take() {
@@ -249,6 +270,7 @@ impl Login {
             url,
             id: uuid::Uuid::new_v4().to_string(),
             receiver: Mutex::new(Some(receiver)),
+            sender,
             cancel,
             task,
             verifier,
@@ -265,6 +287,23 @@ impl Login {
                 break;
             }
         }
+    }
+    /// Finishes the sign-in with the callback URL the browser was sent to,
+    /// pasted in where the browser cannot reach this computer's listener
+    /// (a sign-in over SSH). Its state must be this sign-in's.
+    pub async fn complete(&self, callback: &str) -> Result<(), String> {
+        let url = reqwest::Url::parse(callback.trim())
+            .map_err(|_| "Not a callback URL: paste the whole address the browser shows")?;
+        let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        let result = callback_result(&params, &self.state).ok_or("Invalid OAuth state")?;
+        let sender = self
+            .sender
+            .lock()
+            .await
+            .take()
+            .ok_or("The sign-in already received its callback")?;
+        let _ = sender.send(result);
+        Ok(())
     }
     pub fn cancel(&self) {
         self.cancel.send_replace(true);
@@ -356,5 +395,49 @@ impl Login {
             ));
         }
         response.json().await.map_err(|e| e.to_string())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn callback(login: &Login, state: &str) -> String {
+        let mut url = reqwest::Url::parse(&login.redirect).unwrap();
+        url.query_pairs_mut()
+            .append_pair("code", "the-code")
+            .append_pair("state", state);
+        url.into()
+    }
+
+    #[tokio::test]
+    async fn a_pasted_callback_delivers_its_code_once() {
+        let login = Login::begin(Pool::Grok, None).await.unwrap();
+        assert_eq!(
+            login.complete(&callback(&login, "other")).await,
+            Err("Invalid OAuth state".into())
+        );
+        assert!(login.complete("not a url").await.is_err());
+        login
+            .complete(&callback(&login, &login.state))
+            .await
+            .unwrap();
+        let receiver = login.receiver.lock().await.take().unwrap();
+        assert_eq!(receiver.await.unwrap(), Ok("the-code".into()));
+        assert!(login
+            .complete(&callback(&login, &login.state))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_pasted_callback_reports_the_error_it_carries() {
+        let login = Login::begin(Pool::Claude, None).await.unwrap();
+        let mut url = reqwest::Url::parse(&login.redirect).unwrap();
+        url.query_pairs_mut()
+            .append_pair("error", "access_denied")
+            .append_pair("state", &login.state);
+        login.complete(url.as_str()).await.unwrap();
+        let receiver = login.receiver.lock().await.take().unwrap();
+        assert_eq!(receiver.await.unwrap(), Err("access_denied".into()));
     }
 }

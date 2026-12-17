@@ -554,12 +554,15 @@
       this.onUpdate = onUpdate;
       this.loaded = initial !== null;
       this.manualRefreshing = false;
+      this.remotePoolRefreshing = false;
       this.refreshingIds = new Set();
       this.remoteRefreshingIds = new Set();
       // How far each card's hi got: "sent" until the model replies, which
       // locks its refresh, then "received" until its 5h window shows.
       this.hi = new Map();
+      this.remoteHi = new Map();
       this.renewingIds = new Set();
+      this.remoteRenewingIds = new Set();
       // Cards showing their renewal done, each with the renewal that marked it,
       // so an earlier renewal's moment ending cannot clear a later one's.
       this.renewedIds = new Map();
@@ -594,28 +597,34 @@
     get refreshing() {
       return (
         this.manualRefreshing ||
+        this.remotePoolRefreshing ||
         this.refreshingIds.size > 0 ||
         this.remoteRefreshingIds.size > 0 ||
         [...this.hi.values()].includes("sent") ||
-        this.renewingIds.size > 0
+        [...this.remoteHi.values()].includes("sent") ||
+        this.renewingIds.size > 0 ||
+        this.remoteRenewingIds.size > 0
       );
     }
     /// Whether a card's refresh, hi or renewal waits for another one.
     busy(id) {
       return (
         this.manualRefreshing ||
+        this.remotePoolRefreshing ||
         this.refreshingIds.has(id) ||
         this.remoteRefreshingIds.has(id) ||
         this.hi.get(id) === "sent" ||
-        this.renewingIds.has(id)
+        this.remoteHi.get(id) === "sent" ||
+        this.renewingIds.has(id) ||
+        this.remoteRenewingIds.has(id)
       );
     }
     /// What a card has under way, as card-view.js's `ui(id)`.
     cardState(id) {
       return {
         refreshing: this.refreshingIds.has(id) || this.remoteRefreshingIds.has(id),
-        hi: this.hi.get(id) ?? null,
-        renewing: this.renewingIds.has(id),
+        hi: this.hi.get(id) ?? this.remoteHi.get(id) ?? null,
+        renewing: this.renewingIds.has(id) || this.remoteRenewingIds.has(id),
         renewed: this.renewedIds.has(id),
         thirdParty: this.thirdPartyIds.has(id),
       };
@@ -627,7 +636,7 @@
       this.onUpdate();
     }
     get spinner() {
-      return this.manualRefreshing;
+      return this.manualRefreshing || this.remotePoolRefreshing;
     }
     get pending() {
       return P.pendingCards(this.accounts, this.directory);
@@ -648,8 +657,11 @@
       return true;
     }
 
-    syncActivity(ids) {
+    syncActivity(ids, poolRefreshing = false, renewingIds = [], hi = []) {
       this.remoteRefreshingIds = new Set(ids);
+      this.remotePoolRefreshing = Boolean(poolRefreshing);
+      this.remoteRenewingIds = new Set(renewingIds);
+      this.remoteHi = new Map(hi);
       this.onUpdate();
     }
     accept(accounts) {
@@ -909,6 +921,17 @@
         this.onUpdate();
       }
     }
+    /// Shows a card's renewal as just done for a moment.
+    markRenewed(id) {
+      const mark = {};
+      this.renewedIds.set(id, mark);
+      this.onUpdate();
+      this.clock.sleep(RENEWED_SHOWN_MS).then(() => {
+        if (this.renewedIds.get(id) !== mark) return;
+        this.renewedIds.delete(id);
+        this.onUpdate();
+      });
+    }
     /// Renews an account's tokens at once; its usage refreshes with them,
     /// and once reloaded its card shows the renewal done for a moment.
     async renewNow(id) {
@@ -923,16 +946,8 @@
       } finally {
         await this.load().catch(() => {});
         this.renewingIds.delete(id);
-        if (renewed) {
-          const mark = {};
-          this.renewedIds.set(id, mark);
-          this.clock.sleep(RENEWED_SHOWN_MS).then(() => {
-            if (this.renewedIds.get(id) !== mark) return;
-            this.renewedIds.delete(id);
-            this.onUpdate();
-          });
-        }
-        this.onUpdate();
+        if (renewed) this.markRenewed(id);
+        else this.onUpdate();
       }
     }
     /// Refreshes one card, or every card without an id: a Sub2api
@@ -949,11 +964,13 @@
     async refreshProvider(provider, ids) {
       const busy =
         this.manualRefreshing ||
+        this.remotePoolRefreshing ||
         ids.some(
           (id) =>
             this.refreshingIds.has(id) ||
             this.remoteRefreshingIds.has(id) ||
-            this.hi.get(id) === "sent",
+            this.hi.get(id) === "sent" ||
+            this.remoteHi.get(id) === "sent",
         );
       if (busy) return false;
       for (const id of ids) this.refreshingIds.add(id);

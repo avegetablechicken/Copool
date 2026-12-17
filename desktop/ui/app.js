@@ -1136,6 +1136,7 @@ async function refreshView() {
   if (controller === accountsController) {
     fullRefreshAt = fullRefresh;
     accountsCache = accounts;
+    applyRefreshActivity();
     renderAccounts(accountsCache);
     await renderPendingWorkspaces();
   }
@@ -1423,6 +1424,7 @@ function showAccountsPool(next) {
   renderPendingWorkspaces();
   if (animate) slidePoolIn(direction);
   syncButtons();
+  syncRefreshActivity().catch(() => {});
   refreshView().catch((error) => notice(error, true));
 }
 document
@@ -1903,6 +1905,7 @@ window.__TAURI__.event
     panelHiddenAt = null;
     refreshVisibleMeterPace();
     queueFit();
+    syncRefreshActivity().catch(() => {});
     if (!document.querySelector("dialog[open]"))
       refreshView().catch((error) => notice(error, true));
   })
@@ -1932,9 +1935,17 @@ window.__TAURI__.event
   })
   .catch((error) => notice(error, true));
 
+window.__TAURI__.event
+  .listen("copool-renewed", ({ payload }) => {
+    if (payload?.pool && payload?.id)
+      poolControllers[payload.pool]?.markRenewed(payload.id);
+  })
+  .catch((error) => notice(error, true));
+
 let changeRefreshTimer;
 window.__TAURI__.event
   .listen("copool-changed", () => {
+    syncRefreshActivity().catch(() => {});
     clearTimeout(changeRefreshTimer);
     changeRefreshTimer = setTimeout(() => {
       refreshView().catch((error) => notice(error, true));

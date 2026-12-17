@@ -127,8 +127,22 @@ legacy(
     model.syncActivity(["a"]);
     assert.equal(model.spinner, false);
     assert.equal(model.canRefresh, true);
+    model.syncActivity(["a"], true);
+    assert.equal(model.spinner, true);
+    model.syncActivity([], false, ["a"]);
+    assert.equal(model.spinner, false);
+    assert.equal(model.cardState("a").renewing, true);
+    assert.equal(model.busy("a"), true);
+    model.syncActivity([], false, [], [["a", "sent"]]);
+    assert.equal(model.cardState("a").hi, "sent");
+    assert.equal(model.busy("a"), true);
+    model.syncActivity([], false, [], [["a", "received"]]);
+    assert.equal(model.cardState("a").hi, "received");
+    assert.equal(model.busy("a"), false);
     model.syncActivity([]);
     assert.equal(model.spinner, false);
+    assert.equal(model.cardState("a").renewing, false);
+    assert.equal(model.cardState("a").hi, null);
   },
 );
 legacy(

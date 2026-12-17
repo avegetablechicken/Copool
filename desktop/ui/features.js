@@ -1190,6 +1190,37 @@ function scheduleTunnelSave() {
   tunnelSave.schedule(proxyController, tunnelSaver());
 }
 
+let lastRefreshActivity = [];
+function applyRefreshActivity(activity = lastRefreshActivity) {
+  lastRefreshActivity = activity;
+  // Activity covers every pool; each pool waits only on its own accounts,
+  // explicit pool-wide refreshes (`pool:<pool>`), card renewals (`renew:<id>`),
+  // and greetings (`hi:sent:<id>` / `hi:received:<id>`).
+  const renewing = activity
+    .filter((entry) => entry.startsWith("renew:"))
+    .map((entry) => entry.slice("renew:".length));
+  const hi = new Map();
+  for (const entry of activity) {
+    if (entry.startsWith("hi:received:")) {
+      const id = entry.slice("hi:received:".length);
+      if (!hi.has(id)) hi.set(id, "received");
+    } else if (entry.startsWith("hi:sent:")) {
+      hi.set(entry.slice("hi:sent:".length), "sent");
+    }
+  }
+  for (const [target, controller] of Object.entries(poolControllers)) {
+    const owns = (id) => controller.accounts.some((a) => a.id === id);
+    controller.syncActivity(
+      activity.filter(owns),
+      activity.includes(`pool:${target}`),
+      renewing.filter(owns),
+      [...hi.entries()].filter(([id]) => owns(id)),
+    );
+  }
+}
+async function syncRefreshActivity() {
+  applyRefreshActivity(await invoke("refresh_activity"));
+}
 async function refreshFeatureState() {
   const reads = Object.fromEntries(
     PROXY_POOLS.map((target) => [target, proxyControllers[target].configurationRead()]),
@@ -1202,11 +1233,7 @@ async function refreshFeatureState() {
       proxyControllers[target].invoke("tunnel_action", { action: "status", value: null }),
     ),
   ]);
-  // Activity covers both pools; each pool waits only on its own accounts.
-  for (const controller of Object.values(poolControllers))
-    controller.syncActivity(
-      activity.filter((id) => controller.accounts.some((a) => a.id === id)),
-    );
+  applyRefreshActivity(activity);
   PROXY_POOLS.forEach((target, index) => {
     const controller = proxyControllers[target];
     controller.tunnelStatus = tunnels[index];

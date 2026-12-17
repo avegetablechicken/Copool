@@ -313,6 +313,30 @@ fn windows_started(pool: Pool, account: &AccountSummary, now: i64) -> bool {
             .all(active),
     })
 }
+/// Whether the card's usage shows started what a hi with `third_party`
+/// starts, as the panel's `helloState` tells after a hi: with it, as the
+/// card's model switch chose, its third-party pool's five-hour window, or
+/// without, its own alone; otherwise every window a hi starts
+/// (`windows_started`).
+pub fn hello_started(
+    pool: Pool,
+    account: &AccountSummary,
+    third_party: Option<bool>,
+    now: i64,
+) -> bool {
+    let active = |w: Option<&crate::models::UsageWindow>| {
+        w.is_some_and(|w| {
+            let offset = w.clock_offset_seconds.unwrap_or(0);
+            w.reset_at.is_some_and(|r| r > now.saturating_add(offset))
+        })
+    };
+    match (third_party, account.usage.as_ref()) {
+        (_, None) => false,
+        (Some(true), Some(usage)) => active(usage.third_party_five_hour.as_ref()),
+        (Some(false), Some(usage)) => active(usage.five_hour.as_ref()),
+        (None, Some(_)) => windows_started(pool, account, now),
+    }
+}
 /// How often a pool's cards are read for automatic greetings. Reading them
 /// may read Claude Code's login and configuration, so not every second.
 const AUTO_CHECK: std::time::Duration = std::time::Duration::from_secs(15);
@@ -501,6 +525,55 @@ mod tests {
         for bad in ["24:00", "12:60", "8:00", "aa:bb", "😀x"] {
             assert!(normalize_times(&mut vec![bad.into()]).is_err());
         }
+    }
+    #[test]
+    fn a_hi_shows_started_by_the_windows_it_starts() {
+        let stored: crate::models::StoredAccount = serde_json::from_value(serde_json::json!({
+            "id":"test", "label":"test", "accountId":"test", "addedAt":0, "updatedAt":0, "authJson":{}
+        })).unwrap();
+        let mut account = stored.to_summary(None);
+        let mut set = |usage: serde_json::Value| {
+            account.usage = Some(serde_json::from_value(usage).unwrap());
+            account.clone()
+        };
+        let active = serde_json::json!({"usedPercent": 2, "windowSeconds": 18000, "resetAt": 500});
+        let idle = serde_json::json!({"usedPercent": 0, "windowSeconds": 18000});
+        // Antigravity: both pools' windows, or the one the model switch chose.
+        let gemini_only = set(serde_json::json!({
+            "fiveHour": active, "thirdPartyFiveHour": idle, "fetchedAt": 100
+        }));
+        assert!(!hello_started(Pool::Antigravity, &gemini_only, None, 100));
+        assert!(hello_started(
+            Pool::Antigravity,
+            &gemini_only,
+            Some(false),
+            100
+        ));
+        assert!(!hello_started(
+            Pool::Antigravity,
+            &gemini_only,
+            Some(true),
+            100
+        ));
+        // Past its reset, a window shows idle again.
+        assert!(!hello_started(
+            Pool::Antigravity,
+            &gemini_only,
+            Some(false),
+            600
+        ));
+        // Codex: every start-on-use window it reports, a weekly one too.
+        let weekly_idle = set(serde_json::json!({
+            "fiveHour": active, "oneWeek": idle, "fetchedAt": 100
+        }));
+        assert!(!hello_started(Pool::Codex, &weekly_idle, None, 100));
+        let both = set(serde_json::json!({
+            "fiveHour": active, "oneWeek": active, "fetchedAt": 100
+        }));
+        assert!(hello_started(Pool::Codex, &both, None, 100));
+        // No usage yet: nothing shows started.
+        account.usage = None;
+        assert!(!hello_started(Pool::Claude, &account, None, 100));
     }
     #[test]
     fn antigravity_greets_whenever_a_five_hour_window_is_idle() {

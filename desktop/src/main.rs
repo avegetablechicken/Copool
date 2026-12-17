@@ -49,6 +49,40 @@ fn sync_remote_after_mutation(handle: tauri::AppHandle, app: App, pool: Pool) {
         }
     });
 }
+/// Runs the commands a `copool` command line forwards while the app holds
+/// the data directory, as the panel's own actions: a stopped proxy takes its
+/// tunnel along, and the panel shows each change, changed accounts going to
+/// the pool's remote servers.
+struct CommandLineHost {
+    handle: tauri::AppHandle,
+    app: App,
+}
+impl copool_cli::Host for CommandLineHost {
+    fn stop_proxy<'a>(
+        &'a self,
+        app: &'a Application,
+        pool: Pool,
+    ) -> copool_cli::Answer<'a, ApiProxyStatus> {
+        Box::pin(async move {
+            let tunnels = self.handle.state::<TunnelState>();
+            tunnels.get(pool).lock().await.stop().await?;
+            app.stop_proxy(pool).await
+        })
+    }
+    fn changed(&self, pool: Pool, accounts: bool) {
+        let _ = self.handle.emit("copool-changed", ());
+        // Grok has no proxy, so no remote servers.
+        if accounts && pool != Pool::Grok {
+            sync_remote_after_mutation(self.handle.clone(), self.app.clone(), pool);
+        }
+    }
+    fn renewed(&self, pool: Pool, id: &str) {
+        let _ = self.handle.emit(
+            "copool-renewed",
+            serde_json::json!({ "pool": pool.name(), "id": id }),
+        );
+    }
+}
 #[tauri::command]
 async fn sync_remote_accounts(
     handle: tauri::AppHandle,
@@ -642,7 +676,26 @@ fn navigate_menu_bar(app: tauri::AppHandle, right: bool) {
     #[cfg(not(target_os = "macos"))]
     let _ = (app, right);
 }
+/// A release build on Windows has no console of its own; the command line
+/// writes to the one it was started from.
+#[cfg(windows)]
+fn attach_console() {
+    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    // SAFETY: AttachConsole takes a process id and has no other effect
+    // than giving this process that console; it fails harmlessly without one.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
 fn main() {
+    // Given one of its commands, the app runs as the command line instead
+    // (`copool_cli`), never opening a window.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if copool_cli::is_command(&args) {
+        #[cfg(windows)]
+        attach_console();
+        std::process::exit(copool_cli::run(args));
+    }
     #[cfg(target_os = "linux")]
     appearance::enable_compositing();
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
@@ -689,6 +742,13 @@ fn main() {
             #[cfg(target_os = "macos")]
             sync_launch_at_startup(&service);
             app.manage(service.clone());
+            tauri::async_runtime::spawn(copool_cli::serve(
+                service.clone(),
+                Arc::new(CommandLineHost {
+                    handle: app.handle().clone(),
+                    app: service.clone(),
+                }),
+            ));
             tauri::async_runtime::spawn(service.background());
             let open = MenuItem::with_id(app, "open", "Open Copool", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Copool", true, None::<&str>)?;
