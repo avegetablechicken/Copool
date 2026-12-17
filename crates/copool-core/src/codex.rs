@@ -1,5 +1,6 @@
 //! Codex account pool: the logins Copool keeps, in `codex-accounts.json`
-//! through `crate::login_store`, and the one Codex uses, its `auth.json`.
+//! through `crate::login_store`, and the one Codex uses, in `auth.json` or
+//! the system's credential store as its configuration says (`live`).
 //! An account is one workspace of a ChatGPT login (`pool_login::codex`);
 //! its workspace may be deactivated, and the pool keeps a directory of the
 //! workspaces it has seen (`workspace_directory`). Its Sub2api
@@ -7,6 +8,7 @@
 pub(crate) mod api;
 pub(crate) mod cliproxyapi;
 pub mod config;
+pub(crate) mod live;
 mod sub2api;
 #[cfg(test)]
 pub(crate) use sub2api::CODEX_PROVIDERS_MIGRATED;
@@ -191,8 +193,8 @@ pub(crate) fn migrate(paths: &Paths) -> Result<()> {
     write_json(&target, &store)
 }
 
-/// The Codex pool's facts for its store: Codex's `auth.json` is its Live
-/// login.
+/// The Codex pool's facts for its store: the login Codex uses (`live`) is
+/// its Live login.
 pub(crate) struct CodexLogins<'a>(pub(crate) &'a Application);
 impl LoginPool for CodexLogins<'_> {
     type Own = Own;
@@ -204,7 +206,7 @@ impl LoginPool for CodexLogins<'_> {
     const UNNAMED: &'static str = "Codex";
     const SIGN_IN_EXPIRED: &'static str = SIGN_IN_EXPIRED;
     const LIVE_UNREADABLE: &'static str =
-        "Cannot read Codex's auth.json; fix it before renewing the account it uses";
+        "Cannot read Codex's login; fix auth.json or allow access to it in the credential store before renewing the account it uses";
 
     fn app(&self) -> &Application {
         self.0
@@ -221,9 +223,9 @@ impl LoginPool for CodexLogins<'_> {
     fn current(store: &mut Store) -> &mut Option<String> {
         &mut store.current_account_id
     }
-    /// Codex's `auth.json`: an API key alone signs in to no account.
-    async fn read_live(&self, _: KeychainAccess) -> Result<Option<Value>> {
-        let live = self.0.codex_read_live();
+    /// Codex's login: an API key alone signs in to no account.
+    async fn read_live(&self, access: KeychainAccess) -> Result<Option<Value>> {
+        let live = self.0.codex_read_live(access).await;
         #[cfg(test)]
         {
             let delay = self
@@ -234,21 +236,24 @@ impl LoginPool for CodexLogins<'_> {
         }
         Ok(live?.filter(|document| codex::extract_auth(document).is_ok()))
     }
-    /// Writes the login as Codex reads it, keeping the API key `auth.json`
+    /// Writes the login as Codex reads it, keeping the API key its login
     /// holds beside it.
-    async fn write_live(&self, login: &Value, _: KeychainAccess) -> Result<()> {
+    async fn write_live(&self, login: &Value, access: KeychainAccess) -> Result<()> {
         let mut next = codex::normalized_auth_for_write(login.clone())?;
-        let key = self
-            .0
-            .codex_read_live()
-            .ok()
-            .flatten()
-            .and_then(|current| current.get("OPENAI_API_KEY").cloned())
-            .filter(|key| !key.is_null());
-        if let Some(key) = key.filter(|_| next.get("OPENAI_API_KEY").is_none_or(Value::is_null)) {
-            next["OPENAI_API_KEY"] = key;
-        }
-        write_json(&self.0.paths.codex_auth, &next)
+        self.0
+            .codex_live()
+            .replace(access, |current| {
+                let key = current
+                    .and_then(|current| current.get("OPENAI_API_KEY").cloned())
+                    .filter(|key| !key.is_null());
+                if let Some(key) =
+                    key.filter(|_| next.get("OPENAI_API_KEY").is_none_or(Value::is_null))
+                {
+                    next["OPENAI_API_KEY"] = key;
+                }
+                Ok(next)
+            })
+            .await
     }
     fn document(login: &Value) -> &Value {
         login
@@ -411,17 +416,16 @@ impl Application {
     pub(crate) fn codex_load(&self) -> Result<Store> {
         self.codex_logins().load()
     }
-    /// Codex's `auth.json`: none when absent; an error when it cannot be read.
-    pub(crate) fn codex_read_live(&self) -> Result<Option<Value>> {
-        match fs::read(&self.paths.codex_auth) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|e| format!("Invalid Codex auth: {e}")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
+    /// Where Codex keeps the login it uses.
+    pub(crate) fn codex_live(&self) -> live::Live {
+        live::Live::new(&self.paths.codex_auth)
     }
-    /// The pool, following the login Codex uses in `auth.json`; none is
+    /// The login Codex uses: none when absent; an error when it cannot be
+    /// read.
+    pub(crate) async fn codex_read_live(&self, access: KeychainAccess) -> Result<Option<Value>> {
+        self.codex_live().read(access).await
+    }
+    /// The pool, following the login Codex uses; none is
     /// current while Codex is on a provider, whose cards then are.
     async fn codex_accounts(&self) -> Result<Vec<AccountSummary>> {
         let store = self.codex_logins().followed().await?;
@@ -447,7 +451,7 @@ impl Application {
             .codex_logins()
             .import_live(
                 KeychainAccess::Interactive,
-                "Codex auth.json not found; log in with Codex first",
+                "No Codex login found; log in with Codex first",
             )
             .await?;
         if let Some(id) = fresh {
@@ -566,12 +570,13 @@ impl Application {
         let credential = codex::credential(&login, &Identity::default());
         self.after_switch(turn, Pool::Codex, Some(credential)).await
     }
-    /// Writes the account's login to `auth.json`, putting Codex back on its
-    /// official provider; undone should the write fail.
+    /// Gives Codex the account's login, putting it back on its official
+    /// provider; undone should the write fail.
     async fn codex_switch_login(&self, id: &str, access: KeychainAccess) -> Result<Stored> {
-        // An auth.json Codex cannot use is written over.
+        // A login Codex cannot use is written over.
         let live = self
-            .codex_read_live()
+            .codex_read_live(access)
+            .await
             .ok()
             .flatten()
             .filter(|document| codex::extract_auth(document).is_ok());
@@ -614,7 +619,8 @@ impl Application {
             .find(|a| a.id == id)
             .ok_or("Account not found")?;
         let live = self
-            .codex_read_live()
+            .codex_read_live(KeychainAccess::Background)
+            .await
             .ok()
             .flatten()
             .filter(|live| codex::newer_login(live, &account.document));

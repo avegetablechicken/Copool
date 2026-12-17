@@ -161,7 +161,7 @@ impl Application {
     pub(crate) async fn codex_follow_proxy(&self, id: &str, auth: &Value) -> Result<bool> {
         if self.preferences()?.host_api_only
             || self.codex_local_proxy_active()
-            || !self.codex_proxy_switches(id, auth)?
+            || !self.codex_proxy_switches(id, auth).await?
         {
             return Ok(false);
         }
@@ -173,7 +173,7 @@ impl Application {
             // while the lock was awaited.
             if self.preferences()?.host_api_only
                 || self.codex_local_proxy_active()
-                || !self.codex_proxy_switches(id, auth)?
+                || !self.codex_proxy_switches(id, auth).await?
             {
                 return Ok(false);
             }
@@ -191,7 +191,7 @@ impl Application {
         // while the lock was awaited.
         if self.preferences()?.host_api_only
             || self.codex_local_proxy_active()
-            || !self.codex_proxy_switches(id, auth)?
+            || !self.codex_proxy_switches(id, auth).await?
         {
             return Ok(false);
         }
@@ -208,7 +208,7 @@ impl Application {
     }
     /// Whether following the proxy to the account would switch Codex: to
     /// another provider, or to a known account it does not use.
-    fn codex_proxy_switches(&self, id: &str, auth: &Value) -> Result<bool> {
+    async fn codex_proxy_switches(&self, id: &str, auth: &Value) -> Result<bool> {
         let config = config::resolve_path(&self.codex_config_path());
         if let Some(provider) = auth.get("copoolProvider") {
             let provider = self.codex_proxy_provider(provider)?;
@@ -222,13 +222,20 @@ impl Application {
         let Some(account) = store.accounts.iter().find(|a| a.id == id) else {
             return Ok(false);
         };
+        // A login that cannot be read, as a keyring entry Copool may not
+        // read in the background, is taken to be the one last switched to,
+        // so that answered requests do not each ask for it.
         let uses = config.is_official()
             && store.current_account_id.as_deref() == Some(id)
-            && self
-                .codex_read_live()
-                .ok()
-                .flatten()
-                .is_some_and(|live| CodexLogins::same_login(&live, &account.document));
+            && match self
+                .codex_read_live(crate::vault::KeychainAccess::Background)
+                .await
+            {
+                Ok(live) => {
+                    live.is_some_and(|live| CodexLogins::same_login(&live, &account.document))
+                }
+                Err(_) => true,
+            };
         Ok(!uses)
     }
     /// The provider a proxy candidate (`copoolProvider`) routes to, by its

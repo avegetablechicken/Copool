@@ -175,7 +175,7 @@ impl crate::login_store::suite::Fixture for Fixture {
         write_json(&self.app.paths.codex_auth, login).unwrap();
     }
     fn live(&self) -> Value {
-        self.app.codex_read_live().unwrap().unwrap()
+        serde_json::from_slice(&fs::read(&self.app.paths.codex_auth).unwrap()).unwrap()
     }
     fn corrupt_live(&self) {
         fs::write(&self.app.paths.codex_auth, b"not a login").unwrap();
@@ -413,6 +413,58 @@ async fn switches_run_their_effects_in_the_order_they_were_made() {
         Some("access-bob")
     );
     assert_eq!(*synced.lock().unwrap(), "access-bob");
+}
+
+#[tokio::test]
+async fn a_keyring_login_is_followed_imported_and_switched() {
+    use crate::login_store::suite::Fixture as _;
+    let fixture = Fixture::open(false).await;
+    let home = fixture.app.paths.codex_auth.parent().unwrap().to_path_buf();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = false\n",
+    )
+    .unwrap();
+    let keyring = |login: &Value| live::system::set(&home, Some(Ok(login.to_string())));
+    let keyring_login =
+        || -> Value { serde_json::from_str(&live::system::get(&home).unwrap().unwrap()).unwrap() };
+    let expires = now_unix_seconds() + 3600;
+    // A stale auth.json is not Codex's login.
+    fixture.sign_in(&Fixture::login("bob", "access-bob", expires));
+    let mut alice = Fixture::login("alice", "access-alice", expires);
+    alice["OPENAI_API_KEY"] = "sk-kept".into();
+    keyring(&alice);
+    fixture.app.import_current(Pool::Codex).await.unwrap();
+    let cards = fixture.app.accounts(Pool::Codex).await.unwrap();
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].is_current);
+    fixture
+        .app
+        .import_json(
+            Pool::Codex,
+            &Fixture::login("bob", "access-bob", expires).to_string(),
+        )
+        .await
+        .unwrap();
+    let bob = fixture.id_of("bob");
+    fixture.app.switch_account(Pool::Codex, &bob).await.unwrap();
+    let written = keyring_login();
+    assert_eq!(Fixture::access(&written).as_deref(), Some("access-bob"));
+    // The API key beside Codex's login stays; the file the keyring replaces goes.
+    assert_eq!(written["OPENAI_API_KEY"], "sk-kept");
+    assert!(!fixture.app.paths.codex_auth.exists());
+    let current: Vec<_> = fixture
+        .app
+        .accounts(Pool::Codex)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|card| card.is_current)
+        .map(|card| card.id)
+        .collect();
+    assert_eq!(current, [bob]);
+    live::system::set(&home, None);
 }
 
 #[tokio::test]

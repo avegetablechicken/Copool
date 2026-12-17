@@ -29,7 +29,7 @@ The document a **Pool**'s tool signs in with (Codex's `auth.json`, Claude's `cla
 _Avoid_: auth JSON, token file
 
 **Live login**:
-The **Login** a **Pool**'s tool signs in with now (Codex's and Grok Build's `auth.json`, Claude Code's and agy's credential store item), which Copool follows to know the current account, renews in step with its own copy, and replaces on a switch.
+The **Login** a **Pool**'s tool signs in with now (Codex's `auth.json` or credential store item, as its `cli_auth_credentials_store` says, Grok Build's `auth.json`, Claude Code's and agy's credential store item), which Copool follows to know the current account, renews in step with its own copy, and replaces on a switch.
 _Avoid_: current auth, active login file
 
 **Credential**:

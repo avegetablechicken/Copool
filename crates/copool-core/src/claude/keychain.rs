@@ -179,11 +179,7 @@ pub(crate) fn read_private(
     account: &str,
     access: KeychainAccess,
 ) -> Result<Option<Vec<u8>>> {
-    match passwords::generic_password(options(service, Some(account), access)) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.code() == -25300 => Ok(None),
-        Err(error) => Err(format!("Copool Keychain access failed: {error}")),
-    }
+    read_item(service, account, access, "Copool's Keychain item")
 }
 pub(crate) fn write_private(
     service: &str,
@@ -192,13 +188,46 @@ pub(crate) fn write_private(
     bytes: &[u8],
     access: KeychainAccess,
 ) -> Result<()> {
-    if update_item(service, account, bytes, access, "Copool's Keychain item")? {
+    write_item(
+        service,
+        account,
+        label,
+        bytes,
+        access,
+        "Copool's Keychain item",
+    )
+}
+/// A generic password item, `item` as errors name it; none when absent. A
+/// background read fails instead of asking.
+pub(crate) fn read_item(
+    service: &str,
+    account: &str,
+    access: KeychainAccess,
+    item: &str,
+) -> Result<Option<Vec<u8>>> {
+    match passwords::generic_password(options(service, Some(account), access)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.code() == -25300 => Ok(None),
+        Err(error) => Err(format!("Access to {item} failed: {error}")),
+    }
+}
+/// Updates the item's value, keeping its access settings, or creates it
+/// with this label when there is none.
+pub(crate) fn write_item(
+    service: &str,
+    account: &str,
+    label: &str,
+    bytes: &[u8],
+    access: KeychainAccess,
+    item: &str,
+) -> Result<()> {
+    if update_item(service, account, bytes, access, item)? {
         return Ok(());
     }
     let mut created = options(service, Some(account), access);
     created.set_label(label);
     passwords::set_generic_password_options(bytes, created)
-        .map_err(|error| format!("Could not create Copool's Keychain item: {error}"))
+        .map_err(|error| format!("Could not create {item}: {error}"))
 }
 fn value_attributes(bytes: &[u8]) -> CFDictionary<CFString, core_foundation::base::CFType> {
     CFDictionary::from_CFType_pairs(&[(
