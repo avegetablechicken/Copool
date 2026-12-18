@@ -974,3 +974,25 @@ test("A card's view is plain data, with no functions to call", () => {
   const group = V.providerView({ key: "p", accounts: [{ id: "sub2api-p-1", sourceTag: "SUB2API", providerKind: "sub2api" }] }, "P", context());
   assert.deepEqual(structuredClone(group), group);
 });
+
+test("cardView consumes core-derived account.display for windows, credits, and resets", () => {
+  const account = {
+    id: "c1",
+    email: "alice@example.com",
+    usage: {
+      fiveHour: { usedPercent: 10, resetAt: NOW + 3600 },
+      oneWeek: { usedPercent: 20, resetAt: NOW + 86400 },
+      fableOneWeek: { usedPercent: 35, resetAt: NOW + 86400 },
+    },
+    display: {
+      ownWindows: ["fiveHour", "oneWeek", "fableOneWeek"],
+      credits: { kind: "claude", spent: "$12.00", balance: "$38.00" },
+      resets: { count: 2, grants: [], warning: false, fable: false },
+      providerKey: null,
+    },
+  };
+  const view = V.cardView(account, context({ pool: "claude", mode: "remaining" }));
+  assert.deepEqual(view.rows.map((r) => r.tone), ["five-hour", "one-week", "fable"]);
+  assert.equal(view.footer.credits.text, "accounts.card.credits_format accounts.window.remaining_format $38.00");
+  assert.equal(view.footer.resets.text, "accounts.card.remaining_resets_format 2");
+});

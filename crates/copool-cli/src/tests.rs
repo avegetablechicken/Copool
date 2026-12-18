@@ -219,6 +219,7 @@ pub(super) fn account(id: &str, label: &str, email: Option<&str>) -> AccountSumm
         provider_kind: None,
         tags: Default::default(),
         refresh: None,
+        display: None,
     }
 }
 

@@ -126,6 +126,60 @@ pub struct AccountSummary {
     /// lists it (`refresh_plan`); none before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh: Option<CardRefreshSummary>,
+    /// Shared card display derivation populated by `Application::accounts`
+    /// (`card_display`), consumed by GUI, widgets, and CLI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<CardDisplaySummary>,
+}
+
+/// Shared card display derivation populated by `Application::accounts`
+/// (`card_display`), consumed by GUI, widgets, and CLI so pool window rules,
+/// credit formatting, and reset inventory stay in one place.
+#[allow(dead_code)] // listed by the desktop core only
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardDisplaySummary {
+    /// Ordered usage window keys for the card's own view (`"fiveHour"`,
+    /// `"oneWeek"`, `"oneMonth"`, `"fableOneWeek"`), matching GUI row order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub own_windows: Vec<String>,
+    /// Pre-formatted credit summary for the card footer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credits: Option<CardCreditSummary>,
+    /// Active reset inventory for Codex / Claude cards (`None` for pools that
+    /// do not bank resets).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets: Option<CardResetInventory>,
+    /// Provider configuration key (`sub2api:<key>` without prefix), or `None`
+    /// for the pool's own accounts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_key: Option<String>,
+}
+
+/// Pre-formatted credit summary for a card footer.
+#[allow(dead_code)] // listed by the desktop core only
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CardCreditSummary {
+    Claude {
+        spent: String,
+        balance: Option<String>,
+    },
+    Unlimited,
+    Balance {
+        value: String,
+    },
+}
+
+/// Active reset inventory for Codex / Claude cards.
+#[allow(dead_code)] // listed by the desktop core only
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardResetInventory {
+    pub count: Option<i64>,
+    pub grants: Vec<ResetGrant>,
+    pub warning: bool,
+    pub fable: bool,
 }
 
 /// How the background refresh treats a card: the key its own refresh
@@ -780,6 +834,7 @@ impl StoredAccount {
             provider_kind: None,
             tags: PlanTags::default(),
             refresh: None,
+            display: None,
             is_current: current_account_id
                 .map(|id| id == self.account_id)
                 .unwrap_or(false),

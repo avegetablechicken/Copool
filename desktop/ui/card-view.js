@@ -80,12 +80,20 @@
     const credits = usage?.credits;
     const window = (value, startsOnUse) => windowView(value, mode, formatDate, now, startsOnUse);
     const codexStartsOnUse = ctx.pool === "codex";
-    return {
-      credits: credits?.unlimited
+    const displayCredits = account.display?.credits;
+    const formattedCredits = account.display
+      ? displayCredits?.kind === "unlimited"
+        ? "unlimited"
+        : displayCredits?.kind === "balance"
+          ? displayCredits.value
+          : "--"
+      : credits?.unlimited
         ? "unlimited"
         : credits?.balance == null
           ? "--"
-          : wholeCredits(credits.balance),
+          : wholeCredits(credits.balance);
+    return {
+      credits: formattedCredits,
       fiveHour: window(usage?.fiveHour, true),
       oneWeek: window(usage?.oneWeek, codexStartsOnUse),
       // Codex Free's 30-day monthly window, shown only when reported.
@@ -295,7 +303,7 @@
   /// them. An Antigravity card's are Gemini's. A card's third-party pool, once
   /// reported and chosen (the model switch), shows instead. The weekly rows of
   /// a Sub2api too old to report them carry a notice saying so.
-  function usageRows(windows, thirdParty, ctx) {
+  function usageRows(windows, thirdParty, ctx, display = null) {
     const { tr, pool } = ctx;
     const remaining = ctx.mode === "remaining";
     const valueFormat = remaining ? "accounts.window.remaining_format" : "accounts.window.used_format";
@@ -332,6 +340,17 @@
       row(oneWeek, week, "one-week", weekly),
     ];
     if (thirdParty) return pair(windows.thirdPartyFiveHour, windows.thirdPartyOneWeek);
+    // Use the core-derived window list (`card_display::own_window_keys`) when
+    // attached to the account summary, falling back to local rules in unit tests.
+    if (Array.isArray(display?.ownWindows) && display.ownWindows.length) {
+      const byKey = {
+        fiveHour: () => row(windows.fiveHour, five, "five-hour"),
+        oneWeek: () => row(windows.oneWeek, week, "one-week", weekly),
+        oneMonth: () => row(windows.oneMonth, tr("accounts.window.one_month"), "one-month"),
+        fableOneWeek: () => row(windows.fableOneWeek, tr("accounts.window.fable"), "fable"),
+      };
+      return display.ownWindows.map((k) => byKey[k]?.()).filter(Boolean);
+    }
     const session = pool !== "grok";
     const shown = session ? pair(windows.fiveHour, windows.oneWeek) : [row(windows.oneWeek, week, "one-week", weekly)];
     if (MONTHLY_POOLS.includes(pool) && windows.oneMonth.available) {
@@ -378,13 +397,22 @@
   }
   /// Claude credits follow the usage display mode. The other reading goes in the tooltip.
   /// Without a cap only spending is known, even in remaining mode.
-  function claudeCredits(credits, { mode, tr }, expiryLines = []) {
-    const { usedDollars: used, used: usedText, balance } = credits ?? {};
+  function claudeCredits(credits, { mode, tr }, expiryLines = [], displayCredits = null) {
     const label = (value, title = null) => ({ text: tr("accounts.card.credits_format", value), title });
-    if (!Number.isFinite(used)) return label("--");
-    // Shown in the response's currency; a reading saved before it was kept
-    // shows dollars until refreshed.
-    const spent = tr("accounts.window.used_format", usedText ?? `$${used.toFixed(2)}`);
+    let spentText = null;
+    let balance = null;
+    if (displayCredits?.kind === "claude") {
+      spentText = displayCredits.spent;
+      balance = displayCredits.balance ?? null;
+    } else if (displayCredits !== undefined && displayCredits !== null) {
+      return label("--");
+    } else {
+      const { usedDollars: used, used: usedText, balance: rawBalance } = credits ?? {};
+      if (!Number.isFinite(used)) return label("--");
+      spentText = usedText ?? `$${used.toFixed(2)}`;
+      balance = rawBalance ?? null;
+    }
+    const spent = tr("accounts.window.used_format", spentText);
     const withExpiries = (first) => {
       const lines = [first, ...expiryLines].filter(Boolean);
       return lines.length ? lines.join("\n") : null;
@@ -400,10 +428,13 @@
   /// the expiry dates as its tooltip, and the notice of resets other than
   /// full ones. A negative reset count is unavailable, as in
   /// AccountCardPresentation.
-  function balance(usage, credits, ctx) {
+  function balance(usage, credits, ctx, display = null) {
     const { tr } = ctx;
     const now = nowOf(ctx);
-    const inventory = P.resetInventory(usage, now);
+    const hasCoreDisplay = display != null;
+    const inventory = hasCoreDisplay
+      ? (display.resets ?? { count: null, grants: [], warning: false, fable: false })
+      : P.resetInventory(usage, now);
     const dates = P.balanceTooltips(usage, now);
     const expiry = (at) => at == null
       ? tr("accounts.card.expiry_unknown")
@@ -413,16 +444,19 @@
     const value = String(credits ?? "").trim();
     const hasCredits = value !== "" && value !== "--" && (!/\d/.test(value) || /[1-9]/.test(value));
     const footer = {
-      credits: ctx.pool === "claude" ? claudeCredits(usage?.credits, ctx, creditLines) : {
-        text: tr("accounts.card.credits_format", credits === "unlimited" ? tr("accounts.card.unlimited") : credits),
-        title: hasCredits
-          ? (creditLines.length ? creditLines.join("\n") : expiry(null))
-          : null,
-      },
+      credits: ctx.pool === "claude"
+        ? claudeCredits(usage?.credits, ctx, creditLines, hasCoreDisplay ? (display.credits ?? null) : undefined)
+        : {
+            text: tr("accounts.card.credits_format", credits === "unlimited" ? tr("accounts.card.unlimited") : credits),
+            title: hasCredits
+              ? (creditLines.length ? creditLines.join("\n") : expiry(null))
+              : null,
+          },
       resets: null,
       warning: null,
     };
-    if (!RESET_POOLS.includes(ctx.pool)) return footer;
+    const showsResets = hasCoreDisplay ? display.resets != null : RESET_POOLS.includes(ctx.pool);
+    if (!showsResets) return footer;
     let title = null;
     if (inventory.count !== null) {
       if (inventory.count > 0) {
@@ -668,9 +702,9 @@
       // A card without tags or a model switch has no tag row; its name's
       // line is then its first.
       headed: tags.length > 0 || !!models,
-      rows: usageRows(windows, thirdParty, ctx),
+      rows: usageRows(windows, thirdParty, ctx, account.display ?? null),
       compact: compactUsage(account, windows, ctx),
-      footer: balance(account.usage, windows.credits, ctx),
+      footer: balance(account.usage, windows.credits, ctx, account.display ?? null),
       // A collapsed row: its dot, whether it shows as the one in use, and
       // its switch on hover.
       row: {

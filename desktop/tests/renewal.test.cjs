@@ -223,95 +223,40 @@ test("saying hi goes to the Claude pool, locks the card's refresh without spinni
     assert.equal(locales.split(`"${key}"`).length - 1, 11, `${key} in every locale`);
 });
 
-/// A pool's controller saying hi with `card`, whose windows the commands it
-/// sends and its waits may start (`show`), on a clock that moves only as it
-/// waits. Counts the refreshes it asks for.
-function greeter(pool, card, show = () => {}) {
-  const clock = fakeClock();
-  const sleep = clock.sleep;
-  clock.sleep = (ms) => sleep(ms).then(() => show(counts, clock));
-  const counts = { refreshes: 0, sent: [] };
-  const invoke = async (command, args) => {
-    if (command === "accounts") return [card];
-    if (command === "say_hi") {
-      counts.sent.push(args);
-      show(counts, clock);
-    }
-    if (command === "refresh_usage") {
-      assert.equal(model.cardState(card.id).hi, "received", "refresh follows model reply");
-      counts.refreshes++;
-      show(counts, clock);
-    }
-    return [];
-  };
-  const model = new Accounts(invoke, [card], () => {}, () => {}, { pool, clock });
-  return { model, clock, counts };
-}
-
-test("both pools refresh immediately after a reply, then only until the window shows", async () => {
-  // [refreshes before the window shows, or the second another refresh shows it]
-  for (const target of ["claude", "codex", "antigravity"]) {
-    for (const [shownAfter, shownAt, expected] of [
-      [0, Infinity, { refreshes: 1, slept: 0, outcome: "started" }],
-      [2, Infinity, { refreshes: 2, slept: 10000, outcome: "started" }],
-      [Infinity, 15, { refreshes: 2, slept: 15000, outcome: "started" }],
-      [Infinity, Infinity, { refreshes: 5, slept: 180000, outcome: "not_started" }],
-    ]) {
-      // Antigravity's card has both pools' windows; the hi shows once both run.
-      const card = { id: "a", usage: { fiveHour: { resetAt: null } } };
-      if (target === "antigravity") card.usage.thirdPartyFiveHour = { resetAt: null };
-      let replied;
-      const { model, clock, counts } = greeter(target, card, ({ refreshes }, { at }) => {
-        if (refreshes >= shownAfter || (replied !== undefined && at - replied >= shownAt * 1000))
-          for (const window of Object.values(card.usage)) window.resetAt = at / 1000 + 600;
-      });
-      const phases = [];
-      model.onUpdate = () => {
-        const hi = model.cardState("a").hi;
-        if (hi === "received") replied ??= clock.at;
-        if (phases.at(-1) !== hi) phases.push(hi);
-      };
-      assert.equal(await model.sayHi("a"), expected.outcome);
-      assert.equal(counts.refreshes, expected.refreshes);
-      assert.equal(clock.at - replied, expected.slept);
-      assert.deepEqual(phases, ["sent", "received", null]);
-    }
-  }
-});
-
-test("a Codex hi whose card then reports no window it starts is not taken as started", async () => {
-  // The window idle when sent; the refreshes then report credits alone.
-  const card = { id: "a", usage: { oneWeek: { usedPercent: 0, resetAt: null } } };
-  const { model, counts } = greeter("codex", card, ({ refreshes }) => {
-    if (refreshes) card.usage = {};
-  });
-  assert.equal(await model.sayHi("a"), "not_started");
-  assert.equal(counts.refreshes, 5);
-});
-
-test("an Antigravity hi waits for both windows while another pool is shown", async () => {
-  // Gemini's window starts at once; the third-party one at the third refresh.
-  const card = { id: "a", usage: { fiveHour: { resetAt: null }, thirdPartyFiveHour: { resetAt: null } } };
-  const { model, counts } = greeter("antigravity", card, ({ refreshes, sent }, { at }) => {
-    if (sent.length) card.usage.fiveHour.resetAt = at / 1000 + 600;
-    if (refreshes >= 3) card.usage.thirdPartyFiveHour.resetAt ??= at / 1000 + 600;
-  });
-  assert.equal(await model.sayHi("a"), "started");
-  assert.equal(counts.refreshes, 3);
-});
-
-test("A card's model switch sends its hi to the chosen pool alone, and waits for its window", async () => {
-  for (const target of [true, false]) {
-    // Both pools report; only the chosen pool's window starts, at the first refresh.
-    const window = () => ({ usedPercent: 0, resetAt: null });
-    const card = { id: "a", usage: { fiveHour: window(), thirdPartyFiveHour: window() } };
-    const { model, counts } = greeter("antigravity", card, ({ refreshes }, { at }) => {
-      if (refreshes) card.usage[target ? "thirdPartyFiveHour" : "fiveHour"].resetAt = at / 1000 + 600;
+test("sayHi returns the backend outcome and transitions from sent to received via activity", async () => {
+  for (const outcome of ["started", "not_started"]) {
+    const calls = [];
+    const phases = [];
+    let release;
+    const invoke = async (command, args) => {
+      calls.push([command, args]);
+      if (command === "accounts") return [{ id: "a", usage: { fiveHour: { resetAt: null } } }];
+      if (command === "say_hi") {
+        await new Promise((resolve) => {
+          release = resolve;
+        });
+        return outcome;
+      }
+      return [];
+    };
+    const model = new Accounts(invoke, [{ id: "a", usage: {} }], () => {}, () => {}, {
+      pool: "claude",
     });
-    model.showThirdParty("a", target);
-    assert.equal(await model.sayHi("a"), "started");
-    assert.deepEqual(counts.sent, [{ id: "a", thirdParty: target }]);
-    assert.equal(counts.refreshes, 1, "the other pool's idle window is not awaited");
+    model.onUpdate = () => {
+      const hi = model.cardState("a").hi;
+      if (phases.at(-1) !== hi) phases.push(hi);
+    };
+    const pending = model.sayHi("a");
+    assert.equal(model.cardState("a").hi, "sent");
+    assert.equal(model.busy("a"), true);
+    model.syncActivity([], false, [], [["a", "received"]]);
+    assert.equal(model.cardState("a").hi, "received");
+    assert.equal(model.busy("a"), false, "waiting for usage unlocks refresh");
+    model.syncActivity([], false, [], []);
+    release();
+    assert.equal(await pending, outcome);
+    assert.deepEqual(phases, ["sent", "received", null]);
+    assert.equal(calls.filter(([name]) => name === "say_hi").length, 1);
   }
 });
 
@@ -321,8 +266,10 @@ test("A chosen pool's hi goes to say_hi with it", async () => {
   await model.load();
   model.showThirdParty("a", true);
   assert.equal(await model.sayHi("a"), "started");
-  assert.deepEqual(calls.find(([name]) => name === "say_hi"), ["say_hi", { id: "a", thirdParty: true, pool: "antigravity" }]);
-  // Its window alone decides idleness (card-view.test.cjs).
+  assert.deepEqual(calls.find(([name]) => name === "say_hi"), [
+    "say_hi",
+    { id: "a", thirdParty: true, pool: "antigravity" },
+  ]);
 });
 
 test("A hi under way is not sent again, and a busy card's is not sent", async () => {
@@ -336,35 +283,9 @@ test("A hi under way is not sent again, and a busy card's is not sent", async ()
   assert.equal(calls.filter(([name]) => name === "say_hi").length, 1);
 });
 
-test("Codex greetings route to their own account command and confirm weekly-only windows", async () => {
+test("Codex greetings route to the codex pool's say_hi command", async () => {
   const { model, calls } = fixture("codex");
   assert.equal(await model.sayHi("a"), "started");
   assert(calls.some(([name, args]) => name === "say_hi" && args.id === "a"));
   assert(onlyTo(calls, "codex"));
-  // Weekly-only Pro card (no 5h window) waits until oneWeek.resetAt appears.
-  const weekly = { id: "pro", planType: "pro", usage: { oneWeek: { usedPercent: 0, resetAt: null } } };
-  const { model: proModel, counts } = greeter("codex", weekly, ({ refreshes }, { at }) => {
-    if (refreshes >= 2) weekly.usage.oneWeek.resetAt = at / 1000 + 604800;
-  });
-  assert.equal(await proModel.sayHi("pro"), "started");
-  assert.equal(counts.refreshes, 2);
-});
-
-test("saying hi refreshes as soon as a concurrent background refresh ends instead of stalling 10s", async () => {
-  const card = { id: "a", usage: { fiveHour: { resetAt: null } } };
-  let replied;
-  const { model, clock, counts } = greeter("claude", card, ({ refreshes }, { at }) => {
-    if (replied !== undefined && at - replied >= 2000) model.syncActivity([]);
-    if (refreshes >= 1) card.usage.fiveHour.resetAt = at / 1000 + 600;
-  });
-  model.onUpdate = () => {
-    if (model.cardState("a").hi === "received" && replied === undefined) {
-      replied = clock.at;
-      // Simulate a background refresh already in flight when the reply lands.
-      model.syncActivity(["a"]);
-    }
-  };
-  assert.equal(await model.sayHi("a"), "started");
-  assert.equal(counts.refreshes, 1);
-  assert.equal(clock.at - replied, 2000);
 });

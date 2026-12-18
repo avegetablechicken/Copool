@@ -446,6 +446,7 @@ impl<P: LoginPool> Logins<P> {
             renewal: Some(Renewal::of(account.renewal).as_str().into()),
             next_refresh_at: None,
             refresh: None,
+            display: None,
             outdated_sub2api_version: None,
             provider_kind: None,
             tags: Default::default(),

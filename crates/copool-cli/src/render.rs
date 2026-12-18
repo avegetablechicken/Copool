@@ -1,6 +1,9 @@
 //! What the command line prints: account lists, names and errors.
 use crate::commands::Entry;
-use copool_core::{AccountSummary, Pool, ResetKind, SwitchExecution, UsageWindow};
+use copool_core::{
+    card_display::{self, CreditDisplay, WindowKind},
+    AccountSummary, Pool, ResetKind, SwitchExecution, UsageWindow,
+};
 use std::fmt::Write;
 
 /// The app's English strings, which name the errors the core reports by key.
@@ -126,9 +129,7 @@ fn ago(at: i64, now: i64) -> Option<String> {
     })
 }
 
-/// A card's usage windows, matching the GUI card: 5h and week (week alone for
-/// Grok), 30-day month for Codex/Grok when reported, Claude's weekly Fable
-/// window, and Antigravity's third-party Claude windows.
+/// A card's usage windows, formatted from `copool_core::card_display::card_windows`.
 pub(crate) fn usage(
     pool: Pool,
     account: &AccountSummary,
@@ -136,38 +137,26 @@ pub(crate) fn usage(
     now: i64,
 ) -> Option<String> {
     let snapshot = account.usage.as_ref()?;
-    let mut windows = Vec::new();
-    if pool != Pool::Grok {
-        if let Some(w) = &snapshot.five_hour {
-            windows.push(window("5h", w, remaining, now));
+    let mut primary = Vec::new();
+    let mut third_party = Vec::new();
+    for item in card_display::card_windows(pool, snapshot) {
+        match item.kind {
+            WindowKind::FiveHour => primary.push(window("5h", item.window, remaining, now)),
+            WindowKind::OneWeek => primary.push(window("week", item.window, remaining, now)),
+            WindowKind::OneMonth => primary.push(window("month", item.window, remaining, now)),
+            WindowKind::FableOneWeek => primary.push(window("Fable", item.window, remaining, now)),
+            WindowKind::ThirdPartyFiveHour => {
+                third_party.push(window("5h", item.window, remaining, now))
+            }
+            WindowKind::ThirdPartyOneWeek => {
+                third_party.push(window("week", item.window, remaining, now))
+            }
         }
     }
-    if let Some(w) = &snapshot.one_week {
-        windows.push(window("week", w, remaining, now));
+    if !third_party.is_empty() {
+        primary.push(format!("Claude: {}", third_party.join(" · ")));
     }
-    if matches!(pool, Pool::Codex | Pool::Grok) {
-        if let Some(w) = &snapshot.one_month {
-            windows.push(window("month", w, remaining, now));
-        }
-    }
-    if pool == Pool::Claude {
-        if let Some(w) = &snapshot.fable_one_week {
-            windows.push(window("Fable", w, remaining, now));
-        }
-    }
-    if pool == Pool::Antigravity {
-        let third_party: Vec<String> = [
-            ("5h", &snapshot.third_party_five_hour),
-            ("week", &snapshot.third_party_one_week),
-        ]
-        .into_iter()
-        .filter_map(|(name, w)| w.as_ref().map(|w| window(name, w, remaining, now)))
-        .collect();
-        if !third_party.is_empty() {
-            windows.push(format!("Claude: {}", third_party.join(" · ")));
-        }
-    }
-    (!windows.is_empty()).then(|| windows.join(" · "))
+    (!primary.is_empty()).then(|| primary.join(" · "))
 }
 
 /// A card's usage windows with how recently they were fetched.
@@ -184,83 +173,27 @@ fn usage_with_updated(
     Some(text)
 }
 
-/// A numeric credit balance in whole credits, matching the GUI's `wholeCredits`.
-fn whole_credits(raw: &str) -> String {
-    let Ok(amount) = raw.parse::<f64>() else {
-        return raw.to_owned();
-    };
-    if !amount.is_finite() {
-        return raw.to_owned();
-    }
-    let whole = amount.round();
-    if whole != 0.0 || amount <= 0.0 {
-        format!("{whole:.0}")
-    } else if amount < 0.01 {
-        "<0.01".into()
-    } else {
-        let rounded = (amount * 100.0).round() / 100.0;
-        format!("{rounded}")
-    }
-}
-
-/// Credits and remaining reset inventory, matching the GUI card footer.
+/// Credits and remaining reset inventory, formatted from `copool_core::card_display`.
 fn extras(pool: Pool, account: &AccountSummary, remaining: bool, now: i64) -> Option<String> {
     let snapshot = account.usage.as_ref()?;
     let mut parts = Vec::new();
-    if let Some(credits) = &snapshot.credits {
-        if pool == Pool::Claude {
-            if let Some(used_dollars) = credits.used_dollars.filter(|v| v.is_finite()) {
-                let spent = credits
-                    .used
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("${used_dollars:.2}"));
-                let balance = credits
-                    .balance
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                match (remaining, balance) {
-                    (true, Some(balance)) => parts.push(format!("credits: {balance} left")),
-                    _ => parts.push(format!("credits: {spent} used")),
-                }
-            }
-        } else if credits.unlimited {
-            parts.push("credits: unlimited".into());
-        } else if let Some(balance) = credits
-            .balance
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            parts.push(format!("credits: {}", whole_credits(balance)));
+    if let Some(display) = snapshot
+        .credits
+        .as_ref()
+        .and_then(|credits| card_display::credit_display(pool, credits))
+    {
+        match display {
+            CreditDisplay::Claude { spent, balance } => match (remaining, balance) {
+                (true, Some(balance)) => parts.push(format!("credits: {balance} left")),
+                _ => parts.push(format!("credits: {spent} used")),
+            },
+            CreditDisplay::Unlimited => parts.push("credits: unlimited".into()),
+            CreditDisplay::Balance(balance) => parts.push(format!("credits: {balance}")),
         }
     }
-    if matches!(pool, Pool::Codex | Pool::Claude) {
-        let active_grants: Vec<_> = snapshot
-            .reset_grants
-            .iter()
-            .filter(|g| g.count > 0 && g.expires_at.is_none_or(|at| at > now))
-            .collect();
-        let count = if !snapshot.reset_grants.is_empty() {
-            Some(active_grants.iter().map(|g| g.count).sum::<i64>())
-        } else {
-            snapshot.remaining_reset_count.map(|mut count| {
-                if count >= 0 && snapshot.resets_last_confirmed_at.is_some() {
-                    let expired = snapshot
-                        .reset_expiries
-                        .iter()
-                        .filter(|&&at| at <= now)
-                        .count() as i64;
-                    count = (count - expired).max(0);
-                }
-                count
-            })
-        };
-        if let Some(count) = count.filter(|&c| c >= 0) {
-            if active_grants.iter().any(|g| g.kind != ResetKind::Full) {
+    if let Some(inventory) = card_display::reset_inventory(pool, snapshot, now) {
+        if let Some(count) = inventory.count {
+            if inventory.warning {
                 let mut detail = Vec::new();
                 for (kind, label) in [
                     (ResetKind::Full, "full"),
@@ -268,7 +201,8 @@ fn extras(pool: Pool, account: &AccountSummary, remaining: bool, now: i64) -> Op
                     (ResetKind::Partial, "partial"),
                     (ResetKind::Unknown, "other"),
                 ] {
-                    let sum: i64 = active_grants
+                    let sum: i64 = inventory
+                        .grants
                         .iter()
                         .filter(|g| g.kind == kind)
                         .map(|g| g.count)

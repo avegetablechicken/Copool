@@ -99,6 +99,7 @@ impl Account {
             renewal: None,
             next_refresh_at: None,
             refresh: None,
+            display: None,
             available: self.status.eq_ignore_ascii_case("active"),
             proxy_url: String::new(),
             outdated_sub2api_version: self.outdated_version.clone(),

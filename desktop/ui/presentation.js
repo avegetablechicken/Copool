@@ -566,6 +566,9 @@
   /// cards synced since the provider list was last read still group with
   /// their provider.
   function providerKey(account) {
+    if (account?.display && "providerKey" in account.display) {
+      return account.display.providerKey || null;
+    }
     const key = account.refresh?.key;
     return key?.startsWith("sub2api:") ? key.slice("sub2api:".length) : null;
   }

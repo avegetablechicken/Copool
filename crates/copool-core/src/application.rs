@@ -374,7 +374,7 @@ pub struct Application {
 }
 /// A switch's turn at its effects ([`Application::switch_turn`]).
 pub(crate) struct SwitchTurn<'a>(#[allow(dead_code)] tokio::sync::MutexGuard<'a, ()>);
-pub struct RefreshGuard<'a> {
+pub(crate) struct RefreshGuard<'a> {
     app: &'a Application,
     id: String,
 }
@@ -504,7 +504,7 @@ impl Application {
         self.begin_refresh(&format!("hi:sent:{id}"))
     }
     /// Marks a card waiting for its greeting's usage window to appear.
-    pub fn begin_hi_received(&self, id: &str) -> RefreshGuard<'_> {
+    pub(crate) fn begin_hi_received(&self, id: &str) -> RefreshGuard<'_> {
         self.begin_refresh(&format!("hi:received:{id}"))
     }
     pub fn on_change(&self, callback: Arc<dyn Fn() + Send + Sync>) {

@@ -3,7 +3,10 @@
 //! that forwarded them (`ipc`). Either way they write through `Io`.
 use crate::args::{Command, ImportSource, ProxyAction, SwitchTarget};
 use crate::render;
-use copool_core::{AccountSummary, ApiProxyStatus, Application, Pool, SmartSwitchOutcome};
+use copool_core::{
+    card_display, AccountSummary, ApiProxyStatus, Application, GreetingWait, Pool,
+    SmartSwitchOutcome,
+};
 use std::{future::Future, pin::Pin, sync::Arc};
 use tokio::sync::{mpsc, watch};
 
@@ -343,10 +346,6 @@ async fn renew(
     Ok(())
 }
 
-/// When a greeting's windows are looked for in its usage after the reply,
-/// in seconds, as the panel looks (`SAY_HI_LOOKS`, and at once).
-const GREETING_LOOKS: [u64; 5] = [0, 10, 30, 90, 180];
-
 /// Says hi with a card, as its greeting button does, then, with `wait`,
 /// refreshes its usage until that shows the windows started, as the panel
 /// does; giving up on the command stops only the waiting.
@@ -365,63 +364,40 @@ async fn greet(
         let (entry, card) = find_card(&entries, query)?;
         (card_title(entry, card), card.id.clone())
     };
-    let _ = app.authorize(pool).await;
-    app.release_new_accounts(pool, Some(&id)).await?;
     io.err(format!("Saying hi with {title}…"));
-    app.say_hi_to(pool, &id, third_party).await?;
-    io.out(format!("Said hi with {title}."));
+    let mut cancel = io.cancel.clone();
+    let waited = app
+        .greet_card(
+            pool,
+            &id,
+            third_party,
+            wait,
+            || io.out(format!("Said hi with {title}.")),
+            || io.err("Waiting for its usage to show the windows started (up to 3 minutes)…"),
+            |error| {
+                io.err(format!(
+                    "Could not refresh its usage: {}",
+                    render::error(&error)
+                ))
+            },
+            Some(&mut cancel),
+        )
+        .await?;
     if !wait {
         return Ok(());
     }
-    let _hi_waiting = app.begin_hi_received(&id);
-    io.err("Waiting for its usage to show the windows started (up to 3 minutes)…");
-    let replied = tokio::time::Instant::now();
-    let mut cancel = io.cancel.clone();
-    let check_started = || async {
-        let accounts = app.accounts(pool).await?;
-        let now = render::now();
-        let Some(card) = accounts.iter().find(|a| a.id == id) else {
-            return Err("Account not found".to_owned());
-        };
-        if copool_core::hello_started(pool, card, third_party, now) {
-            return Ok(Some(match render::usage(pool, card, remaining(app), now) {
+    match waited {
+        GreetingWait::Started(card) => {
+            let now = render::now();
+            io.out(match render::usage(pool, &card, remaining(app), now) {
                 Some(usage) => format!("Its usage shows them started: {usage}"),
                 None => "Its usage shows them started.".into(),
-            }));
+            });
+            Ok(())
         }
-        Ok(None)
-    };
-    for at in GREETING_LOOKS {
-        let due = replied + std::time::Duration::from_secs(at);
-        // Check each second while waiting, as the panel does, so a concurrent
-        // refresh confirming the window finishes right away.
-        while tokio::time::Instant::now() < due {
-            if let Some(message) = check_started().await? {
-                io.out(message);
-                return Ok(());
-            }
-            let step = (tokio::time::Instant::now() + std::time::Duration::from_secs(1)).min(due);
-            tokio::select! {
-                _ = tokio::time::sleep_until(step) => {}
-                _ = Io::cancelled(&mut cancel) => return Ok(()),
-            }
-        }
-        let refreshed = tokio::select! {
-            refreshed = app.refresh_now(pool, Some(&id)) => refreshed,
-            _ = Io::cancelled(&mut cancel) => return Ok(()),
-        };
-        if let Err(error) = refreshed {
-            io.err(format!(
-                "Could not refresh its usage: {}",
-                render::error(&error)
-            ));
-        }
-        if let Some(message) = check_started().await? {
-            io.out(message);
-            return Ok(());
-        }
+        GreetingWait::Cancelled => Ok(()),
+        GreetingWait::NotStarted => Err(format!("error.{}.say_hi_window_not_started", pool.name())),
     }
-    Err(format!("error.{}.say_hi_window_not_started", pool.name()))
 }
 
 /// A card as the command line names it: an account's own name, or its
@@ -461,11 +437,7 @@ impl<'a> Entry<'a> {
     /// The card a switch takes: the account's, or the provider's first
     /// available one, as the panel's provider card switches.
     pub(crate) fn target(&self) -> &'a AccountSummary {
-        self.cards
-            .iter()
-            .copied()
-            .find(|a| a.available)
-            .unwrap_or(self.cards[0])
+        card_display::switch_target(&self.cards).unwrap_or(self.cards[0])
     }
     pub(crate) fn is_current(&self) -> bool {
         self.cards.iter().any(|a| a.is_current)
@@ -482,12 +454,7 @@ impl<'a> Entry<'a> {
 /// The configuration a provider's card belongs to, as the core names the
 /// card's refresh key (`sub2api:<provider>`, every kind alike).
 pub(crate) fn provider_key(account: &AccountSummary) -> Option<&str> {
-    account
-        .refresh
-        .as_ref()?
-        .key
-        .strip_prefix("sub2api:")
-        .filter(|_| account.provider_kind.is_some())
+    card_display::provider_key(account)
 }
 
 /// The pool's providers' configuration names, by id folded to lower case.

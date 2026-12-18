@@ -143,17 +143,24 @@ fn next_full_refresh_at(app: State<'_, App>, pool: Pool) -> Option<i64> {
     app.next_full_refresh_at(pool)
 }
 #[tauri::command]
-/// Says hi with a card; `third_party`, when its model switch chose, names
-/// the one pool to greet: the third party's, or the card's own.
+/// Says hi with a card and waits until its usage reflects the started windows,
+/// sharing `Application::greet_card` with the CLI; `third_party`, when its
+/// model switch chose, names the one pool to greet.
 async fn say_hi(
     app: State<'_, App>,
     pool: Pool,
     id: String,
     third_party: Option<bool>,
-) -> Result<(), String> {
-    let _ = app.authorize(pool).await;
-    app.release_new_accounts(pool, Some(&id)).await?;
-    app.say_hi_to(pool, &id, third_party).await
+) -> Result<String, String> {
+    match app
+        .greet_card(pool, &id, third_party, true, || {}, || {}, |_| {}, None)
+        .await?
+    {
+        copool_core::GreetingWait::Started(_) => Ok("started".into()),
+        copool_core::GreetingWait::NotStarted | copool_core::GreetingWait::Cancelled => {
+            Ok("not_started".into())
+        }
+    }
 }
 #[tauri::command]
 async fn renew_now(app: State<'_, App>, pool: Pool, id: String) -> Result<(), String> {

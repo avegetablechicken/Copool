@@ -195,6 +195,7 @@ impl Application {
             account.tags = plan_tags::of(pool, account, now);
             account.next_refresh_at = next;
             account.refresh = Some(refresh_plan::summary(pool, account, &refresh));
+            account.display = Some(crate::card_display::summary(pool, account, now));
         }
         Ok(accounts)
     }

@@ -369,7 +369,118 @@ impl Drop for GreetingGuard<'_> {
             .remove(&self.key);
     }
 }
+/// Seconds after a greeting's reply at which its usage is refreshed until the
+/// windows show started, matching the panel (`SAY_HI_LOOKS`, plus at once).
+pub const GREETING_LOOKS: [u64; 5] = [0, 10, 30, 90, 180];
+
+/// Result of waiting for a greeting's usage windows to appear.
+#[derive(Debug, Clone)]
+pub enum GreetingWait {
+    Started(Box<AccountSummary>),
+    NotStarted,
+    Cancelled,
+}
+
 impl Application {
+    /// Interactive greeting shared by GUI and CLI: authorizes the pool,
+    /// releases a newly imported account, sends the greeting, and (when `wait`
+    /// is true) waits for the started usage windows via [`Self::wait_for_greeting`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn greet_card(
+        &self,
+        pool: Pool,
+        id: &str,
+        third_party: Option<bool>,
+        wait: bool,
+        on_sent: impl FnOnce(),
+        on_waiting: impl FnOnce(),
+        on_refresh_error: impl FnMut(String),
+        cancel: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<GreetingWait> {
+        let _ = self.authorize(pool).await;
+        self.release_new_accounts(pool, Some(id)).await?;
+        self.say_hi_to(pool, id, third_party).await?;
+        on_sent();
+        if !wait {
+            return Ok(GreetingWait::NotStarted);
+        }
+        on_waiting();
+        self.wait_for_greeting(pool, id, third_party, false, on_refresh_error, cancel)
+            .await
+    }
+
+    /// Waits for a card's usage to reflect a greeting's started windows,
+    /// marking `hi:received:<id>` so an open panel shows the waiting state,
+    /// checking every second for concurrent refreshes, and refreshing at
+    /// [`GREETING_LOOKS`]. `background` uses `refresh_usage` (no Keychain
+    /// prompts); interactive callers use `refresh_now`.
+    pub async fn wait_for_greeting(
+        &self,
+        pool: Pool,
+        id: &str,
+        third_party: Option<bool>,
+        background: bool,
+        mut on_refresh_error: impl FnMut(String),
+        mut cancel: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<GreetingWait> {
+        let _hi_waiting = self.begin_hi_received(id);
+        let replied = tokio::time::Instant::now();
+        async fn wait_cancelled(cancel: &mut Option<&mut tokio::sync::watch::Receiver<bool>>) {
+            match cancel {
+                Some(rx) => {
+                    while !*rx.borrow_and_update() {
+                        if rx.changed().await.is_err() {
+                            std::future::pending::<()>().await;
+                        }
+                    }
+                }
+                None => std::future::pending::<()>().await,
+            }
+        }
+        let check_started = || async {
+            let accounts = self.accounts(pool).await?;
+            let now = Utc::now().timestamp();
+            let Some(card) = accounts.into_iter().find(|a| a.id == id) else {
+                return Err("Account not found".to_owned());
+            };
+            if hello_started(pool, &card, third_party, now) {
+                Ok(Some(card))
+            } else {
+                Ok(None)
+            }
+        };
+        for at in GREETING_LOOKS {
+            let due = replied + std::time::Duration::from_secs(at);
+            while tokio::time::Instant::now() < due {
+                if let Some(card) = check_started().await? {
+                    return Ok(GreetingWait::Started(Box::new(card)));
+                }
+                let step =
+                    (tokio::time::Instant::now() + std::time::Duration::from_secs(1)).min(due);
+                tokio::select! {
+                    _ = tokio::time::sleep_until(step) => {}
+                    _ = wait_cancelled(&mut cancel) => return Ok(GreetingWait::Cancelled),
+                }
+            }
+            let refreshed = tokio::select! {
+                refreshed = async {
+                    if background {
+                        self.refresh_usage(pool, id).await
+                    } else {
+                        self.refresh_now(pool, Some(id)).await
+                    }
+                } => refreshed,
+                _ = wait_cancelled(&mut cancel) => return Ok(GreetingWait::Cancelled),
+            };
+            if let Err(error) = refreshed {
+                on_refresh_error(error);
+            }
+            if let Some(card) = check_started().await? {
+                return Ok(GreetingWait::Started(Box::new(card)));
+            }
+        }
+        Ok(GreetingWait::NotStarted)
+    }
     pub(crate) fn begin_greeting(&self, pool: Pool, id: &str) -> Result<GreetingGuard<'_>> {
         let key = key(pool, id);
         if !self.greetings_inflight.lock().unwrap().insert(key.clone()) {
@@ -496,36 +607,16 @@ impl Application {
                                 // Usage can lag a greeting by minutes. Refresh without sending another hi.
                                 if result.is_ok() {
                                     tokio::spawn(async move {
-                                        let _hi_waiting = app.begin_hi_received(&id);
-                                        let started = || async {
-                                            app.accounts(pool).await.is_ok_and(|cards| {
-                                                cards.iter().any(|a| {
-                                                    a.id == id
-                                                        && windows_started(
-                                                            pool,
-                                                            a,
-                                                            chrono::Utc::now().timestamp(),
-                                                        )
-                                                })
-                                            })
-                                        };
-                                        for delay in [0, 10, 20, 60, 90] {
-                                            let due = tokio::time::Instant::now()
-                                                + std::time::Duration::from_secs(delay);
-                                            while tokio::time::Instant::now() < due {
-                                                if started().await {
-                                                    return;
-                                                }
-                                                let step = (tokio::time::Instant::now()
-                                                    + std::time::Duration::from_secs(1))
-                                                .min(due);
-                                                tokio::time::sleep_until(step).await;
-                                            }
-                                            let _ = app.refresh_usage(pool, &id).await;
-                                            if started().await {
-                                                return;
-                                            }
-                                        }
+                                        let _ = app
+                                            .wait_for_greeting(
+                                                pool,
+                                                &id,
+                                                None,
+                                                true,
+                                                |_| {},
+                                                None,
+                                            )
+                                            .await;
                                     });
                                 }
                                 key

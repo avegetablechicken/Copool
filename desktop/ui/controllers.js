@@ -512,9 +512,6 @@
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   };
-  /// Seconds after a hi's reply at which its card is refreshed again, until
-  /// its 5h window shows.
-  const SAY_HI_LOOKS = [10, 30, 90, 180];
   /// How long a card shows its token as just renewed.
   const RENEWED_SHOWN_MS = 2200;
   /// A proxy as its card's back edits it: on, with its address; off for
@@ -594,14 +591,19 @@
       this.pendingError = null;
       this.discovery = null;
     }
+    /// Effective greeting phase for `id`: backend activity (`remoteHi`)
+    /// supersedes the local optimistic `"sent"` once the reply arrives.
+    hiState(id) {
+      return this.remoteHi.get(id) ?? this.hi.get(id) ?? null;
+    }
     get refreshing() {
+      const hiIds = new Set([...this.hi.keys(), ...this.remoteHi.keys()]);
       return (
         this.manualRefreshing ||
         this.remotePoolRefreshing ||
         this.refreshingIds.size > 0 ||
         this.remoteRefreshingIds.size > 0 ||
-        [...this.hi.values()].includes("sent") ||
-        [...this.remoteHi.values()].includes("sent") ||
+        [...hiIds].some((id) => this.hiState(id) === "sent") ||
         this.renewingIds.size > 0 ||
         this.remoteRenewingIds.size > 0
       );
@@ -613,8 +615,7 @@
         this.remotePoolRefreshing ||
         this.refreshingIds.has(id) ||
         this.remoteRefreshingIds.has(id) ||
-        this.hi.get(id) === "sent" ||
-        this.remoteHi.get(id) === "sent" ||
+        this.hiState(id) === "sent" ||
         this.renewingIds.has(id) ||
         this.remoteRenewingIds.has(id)
       );
@@ -623,7 +624,7 @@
     cardState(id) {
       return {
         refreshing: this.refreshingIds.has(id) || this.remoteRefreshingIds.has(id),
-        hi: this.hi.get(id) ?? this.remoteHi.get(id) ?? null,
+        hi: this.hiState(id),
         renewing: this.renewingIds.has(id) || this.remoteRenewingIds.has(id),
         renewed: this.renewedIds.has(id),
         thirdParty: this.thirdPartyIds.has(id),
@@ -662,6 +663,9 @@
       this.remotePoolRefreshing = Boolean(poolRefreshing);
       this.remoteRenewingIds = new Set(renewingIds);
       this.remoteHi = new Map(hi);
+      for (const [id, phase] of this.remoteHi) {
+        if (phase === "received" && this.hi.has(id)) this.hi.set(id, "received");
+      }
       this.onUpdate();
     }
     accept(accounts) {
@@ -865,58 +869,27 @@
       state.greetingSaving = result.catch(() => {});
       return result;
     }
-    /// Says hi with an account, which starts its 5h window, then refreshes
-    /// its card over the next minutes until the window shows: by these
-    /// refreshes or any other, at once; still not shown at the last, then.
-    /// A card with a model switch greets the pool it shows alone. Resolves
-    /// to "started" or "not_started", or false when the card was busy.
+    /// Says hi with an account via the shared core greeting flow (`say_hi`),
+    /// which sends the greeting, emits `hi:sent` / `hi:received` activity and
+    /// waits until the window shows started. A card with a model switch greets
+    /// the pool it shows alone. Resolves to "started" or "not_started", or
+    /// false when the card was busy.
     async sayHi(id) {
-      if (this.hi.has(id) || this.busy(id)) return false;
-      const card = () => this.accounts.find((a) => a.id === id);
-      const target = card()
-        ? V.helloTarget(card(), { pool: this.pool, ui: (card) => this.cardState(card) })
+      if (this.hiState(id) !== null || this.busy(id)) return false;
+      const card = this.accounts.find((a) => a.id === id);
+      const target = card
+        ? V.helloTarget(card, { pool: this.pool, ui: (card) => this.cardState(card) })
         : null;
-      const shown = () => {
-        const account = card();
-        return (
-          !account ||
-          V.helloState(account, this.pool, target, this.clock.now() / 1000) === "started"
-        );
-      };
       this.hi.set(id, "sent");
       this.onUpdate();
       try {
-        try {
-          await this.invoke("say_hi", target === null ? { id } : { id, thirdParty: target });
-        } finally {
-          await this.load().catch(() => {});
-        }
-        this.hi.set(id, "received");
-        this.onUpdate();
-        const replied = this.clock.now();
-        // Always fetch usage after the reply; a cached reset cannot confirm this hi.
-        // If another refresh was already running when the reply arrived, wait for it
-        // to finish and refresh right away unless it already showed the 5h window.
-        if (!(await this.refresh(id))) {
-          const limit = replied + SAY_HI_LOOKS[0] * 1000;
-          while (!shown() && this.clock.now() < limit) {
-            await this.clock.sleep(Math.min(1000, limit - this.clock.now()));
-            if (shown()) break;
-            if (await this.refresh(id)) break;
-          }
-        }
-        for (const at of SAY_HI_LOOKS) {
-          if (shown()) break;
-          await this.load();
-          // Until the next refresh, the window is looked for each second.
-          const due = replied + at * 1000;
-          while (!shown() && this.clock.now() < due)
-            await this.clock.sleep(Math.min(1000, due - this.clock.now()));
-          if (shown()) break;
-          await this.refresh(id);
-        }
-        return shown() ? "started" : "not_started";
+        const outcome = await this.invoke(
+          "say_hi",
+          target === null ? { id } : { id, thirdParty: target },
+        );
+        return outcome === "not_started" ? "not_started" : "started";
       } finally {
+        await this.load().catch(() => {});
         this.hi.delete(id);
         this.onUpdate();
       }
@@ -969,8 +942,7 @@
           (id) =>
             this.refreshingIds.has(id) ||
             this.remoteRefreshingIds.has(id) ||
-            this.hi.get(id) === "sent" ||
-            this.remoteHi.get(id) === "sent",
+            this.hiState(id) === "sent",
         );
       if (busy) return false;
       for (const id of ids) this.refreshingIds.add(id);
