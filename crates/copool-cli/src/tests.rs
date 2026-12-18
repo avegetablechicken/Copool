@@ -602,3 +602,84 @@ fn accounts_render_shows_when_usage_was_updated() {
     let later = render::accounts(Pool::Codex, &list, true, 1_180);
     assert!(later.contains("(updated 3m ago)"), "{later}");
 }
+
+#[test]
+fn accounts_render_matches_gui_fable_monthly_third_party_credits_and_resets() {
+    let mut claude = account("claude-1", "alice@example.com", Some("alice@example.com"));
+    claude.usage = Some(
+        serde_json::from_value(serde_json::json!({
+            "fetchedAt": 1_000,
+            "planType": "max_20x",
+            "fiveHour": { "usedPercent": 10.0, "windowSeconds": 18_000, "resetAt": 4_600 },
+            "oneWeek": { "usedPercent": 20.0, "windowSeconds": 604_800, "resetAt": 90_000 },
+            "fableOneWeek": { "usedPercent": 35.0, "windowSeconds": 604_800, "resetAt": 90_000 },
+            "credits": { "hasCredits": true, "unlimited": false, "balance": "$40.00", "usedDollars": 10.0, "used": "$10.00" },
+            "resetGrants": [
+                { "count": 1, "kind": "full", "expiresAt": 50_000 },
+                { "count": 2, "kind": "fable", "expiresAt": 60_000 },
+                { "count": 1, "kind": "full", "expiresAt": 500 }
+            ]
+        }))
+        .unwrap(),
+    );
+    let cards = [claude];
+    let list = entries(&cards, &HashMap::new());
+    let remaining_text = render::accounts(Pool::Claude, &list, true, 1_005);
+    assert!(
+        remaining_text.contains("Fable 65% left"),
+        "{remaining_text}"
+    );
+    assert!(
+        remaining_text.contains("credits: $40.00 left · resets: 3 (1 full, 2 fable)"),
+        "{remaining_text}"
+    );
+    let used_text = render::accounts(Pool::Claude, &list, false, 1_005);
+    assert!(used_text.contains("Fable 35% used"), "{used_text}");
+    assert!(used_text.contains("credits: $10.00 used"), "{used_text}");
+
+    let mut codex = account("codex-1", "free@example.com", Some("free@example.com"));
+    codex.usage = Some(
+        serde_json::from_value(serde_json::json!({
+            "fetchedAt": 1_000,
+            "planType": "free",
+            "oneMonth": { "usedPercent": 25.0, "windowSeconds": 2_592_000, "resetAt": 90_000 },
+            "credits": { "hasCredits": true, "unlimited": false, "balance": "12.4" },
+            "remainingResetCount": 2
+        }))
+        .unwrap(),
+    );
+    let codex_cards = [codex];
+    let codex_text = render::accounts(
+        Pool::Codex,
+        &entries(&codex_cards, &HashMap::new()),
+        true,
+        1_005,
+    );
+    assert!(codex_text.contains("month 75% left"), "{codex_text}");
+    assert!(
+        codex_text.contains("credits: 12 · resets: 2"),
+        "{codex_text}"
+    );
+
+    let mut agy = account("agy-1", "dev@example.com", Some("dev@example.com"));
+    agy.usage = Some(
+        serde_json::from_value(serde_json::json!({
+            "fetchedAt": 1_000,
+            "planType": "pro",
+            "fiveHour": { "usedPercent": 15.0, "windowSeconds": 18_000, "resetAt": 4_600 },
+            "thirdPartyFiveHour": { "usedPercent": 40.0, "windowSeconds": 18_000, "resetAt": 4_600 }
+        }))
+        .unwrap(),
+    );
+    let agy_cards = [agy];
+    let agy_text = render::accounts(
+        Pool::Antigravity,
+        &entries(&agy_cards, &HashMap::new()),
+        true,
+        1_005,
+    );
+    assert!(
+        agy_text.contains("5h 85% left, resets in 59m · Claude: 5h 60% left, resets in 59m"),
+        "{agy_text}"
+    );
+}

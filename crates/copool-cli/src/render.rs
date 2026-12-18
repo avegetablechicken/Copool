@@ -1,6 +1,6 @@
 //! What the command line prints: account lists, names and errors.
 use crate::commands::Entry;
-use copool_core::{AccountSummary, Pool, SwitchExecution, UsageWindow};
+use copool_core::{AccountSummary, Pool, ResetKind, SwitchExecution, UsageWindow};
 use std::fmt::Write;
 
 /// The app's English strings, which name the errors the core reports by key.
@@ -126,23 +126,164 @@ fn ago(at: i64, now: i64) -> Option<String> {
     })
 }
 
-/// A card's usage windows, joined.
-pub(crate) fn usage(account: &AccountSummary, remaining: bool, now: i64) -> Option<String> {
+/// A card's usage windows, matching the GUI card: 5h and week (week alone for
+/// Grok), 30-day month for Codex/Grok when reported, Claude's weekly Fable
+/// window, and Antigravity's third-party Claude windows.
+pub(crate) fn usage(
+    pool: Pool,
+    account: &AccountSummary,
+    remaining: bool,
+    now: i64,
+) -> Option<String> {
     let snapshot = account.usage.as_ref()?;
-    let windows: Vec<String> = [("5h", &snapshot.five_hour), ("week", &snapshot.one_week)]
+    let mut windows = Vec::new();
+    if pool != Pool::Grok {
+        if let Some(w) = &snapshot.five_hour {
+            windows.push(window("5h", w, remaining, now));
+        }
+    }
+    if let Some(w) = &snapshot.one_week {
+        windows.push(window("week", w, remaining, now));
+    }
+    if matches!(pool, Pool::Codex | Pool::Grok) {
+        if let Some(w) = &snapshot.one_month {
+            windows.push(window("month", w, remaining, now));
+        }
+    }
+    if pool == Pool::Claude {
+        if let Some(w) = &snapshot.fable_one_week {
+            windows.push(window("Fable", w, remaining, now));
+        }
+    }
+    if pool == Pool::Antigravity {
+        let third_party: Vec<String> = [
+            ("5h", &snapshot.third_party_five_hour),
+            ("week", &snapshot.third_party_one_week),
+        ]
         .into_iter()
         .filter_map(|(name, w)| w.as_ref().map(|w| window(name, w, remaining, now)))
         .collect();
+        if !third_party.is_empty() {
+            windows.push(format!("Claude: {}", third_party.join(" · ")));
+        }
+    }
     (!windows.is_empty()).then(|| windows.join(" · "))
 }
 
 /// A card's usage windows with how recently they were fetched.
-fn usage_with_updated(account: &AccountSummary, remaining: bool, now: i64) -> Option<String> {
-    let mut text = usage(account, remaining, now)?;
+fn usage_with_updated(
+    pool: Pool,
+    account: &AccountSummary,
+    remaining: bool,
+    now: i64,
+) -> Option<String> {
+    let mut text = usage(pool, account, remaining, now)?;
     if let Some(when) = account.usage.as_ref().and_then(|u| ago(u.fetched_at, now)) {
         let _ = write!(text, " (updated {when})");
     }
     Some(text)
+}
+
+/// A numeric credit balance in whole credits, matching the GUI's `wholeCredits`.
+fn whole_credits(raw: &str) -> String {
+    let Ok(amount) = raw.parse::<f64>() else {
+        return raw.to_owned();
+    };
+    if !amount.is_finite() {
+        return raw.to_owned();
+    }
+    let whole = amount.round();
+    if whole != 0.0 || amount <= 0.0 {
+        format!("{whole:.0}")
+    } else if amount < 0.01 {
+        "<0.01".into()
+    } else {
+        let rounded = (amount * 100.0).round() / 100.0;
+        format!("{rounded}")
+    }
+}
+
+/// Credits and remaining reset inventory, matching the GUI card footer.
+fn extras(pool: Pool, account: &AccountSummary, remaining: bool, now: i64) -> Option<String> {
+    let snapshot = account.usage.as_ref()?;
+    let mut parts = Vec::new();
+    if let Some(credits) = &snapshot.credits {
+        if pool == Pool::Claude {
+            if let Some(used_dollars) = credits.used_dollars.filter(|v| v.is_finite()) {
+                let spent = credits
+                    .used
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("${used_dollars:.2}"));
+                let balance = credits
+                    .balance
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                match (remaining, balance) {
+                    (true, Some(balance)) => parts.push(format!("credits: {balance} left")),
+                    _ => parts.push(format!("credits: {spent} used")),
+                }
+            }
+        } else if credits.unlimited {
+            parts.push("credits: unlimited".into());
+        } else if let Some(balance) = credits
+            .balance
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("credits: {}", whole_credits(balance)));
+        }
+    }
+    if matches!(pool, Pool::Codex | Pool::Claude) {
+        let active_grants: Vec<_> = snapshot
+            .reset_grants
+            .iter()
+            .filter(|g| g.count > 0 && g.expires_at.is_none_or(|at| at > now))
+            .collect();
+        let count = if !snapshot.reset_grants.is_empty() {
+            Some(active_grants.iter().map(|g| g.count).sum::<i64>())
+        } else {
+            snapshot.remaining_reset_count.map(|mut count| {
+                if count >= 0 && snapshot.resets_last_confirmed_at.is_some() {
+                    let expired = snapshot
+                        .reset_expiries
+                        .iter()
+                        .filter(|&&at| at <= now)
+                        .count() as i64;
+                    count = (count - expired).max(0);
+                }
+                count
+            })
+        };
+        if let Some(count) = count.filter(|&c| c >= 0) {
+            if active_grants.iter().any(|g| g.kind != ResetKind::Full) {
+                let mut detail = Vec::new();
+                for (kind, label) in [
+                    (ResetKind::Full, "full"),
+                    (ResetKind::Fable, "fable"),
+                    (ResetKind::Partial, "partial"),
+                    (ResetKind::Unknown, "other"),
+                ] {
+                    let sum: i64 = active_grants
+                        .iter()
+                        .filter(|g| g.kind == kind)
+                        .map(|g| g.count)
+                        .sum();
+                    if sum > 0 {
+                        detail.push(format!("{sum} {label}"));
+                    }
+                }
+                parts.push(format!("resets: {count} ({})", detail.join(", ")));
+            } else {
+                parts.push(format!("resets: {count}"));
+            }
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// What keeps a card from showing usage, if anything.
@@ -157,7 +298,10 @@ fn problem(pool: Pool, account: &AccountSummary) -> Option<String> {
     } else if !account.available {
         Some("unavailable".into())
     } else {
-        None
+        account
+            .outdated_sub2api_version
+            .as_ref()
+            .map(|version| format!("weekly usage unavailable (Sub2api {version})"))
     }
 }
 
@@ -193,7 +337,8 @@ pub(crate) fn accounts(pool: Pool, entries: &[Entry], remaining: bool, now: i64)
                 if let Some(tag) = &card.tags.tag {
                     line.push(tag.label.clone());
                 }
-                line.extend(usage_with_updated(card, remaining, now));
+                line.extend(usage_with_updated(pool, card, remaining, now));
+                line.extend(extras(pool, card, remaining, now));
                 line.extend(problem(pool, card));
                 if line.is_empty() {
                     line.push("no usage yet".into());
@@ -216,8 +361,11 @@ pub(crate) fn accounts(pool: Pool, entries: &[Entry], remaining: bool, now: i64)
         }
         out.push('\n');
         let _ = writeln!(out, "    id: {}", account.id);
-        if let Some(usage) = usage_with_updated(account, remaining, now) {
+        if let Some(usage) = usage_with_updated(pool, account, remaining, now) {
             let _ = writeln!(out, "    {usage}");
+        }
+        if let Some(extras) = extras(pool, account, remaining, now) {
+            let _ = writeln!(out, "    {extras}");
         }
         if let Some(problem) = problem(pool, account) {
             let _ = writeln!(out, "    {problem}");

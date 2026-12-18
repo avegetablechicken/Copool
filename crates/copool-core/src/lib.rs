@@ -30,8 +30,8 @@ pub use application::{
     SwitchExecution,
 };
 pub use models::{
-    AccountSummary, ApiProxyStatus, CardRefreshSummary, CreditGrant, CreditSnapshot, UsageSnapshot,
-    UsageWindow,
+    AccountSummary, ApiProxyStatus, CardRefreshSummary, CreditGrant, CreditSnapshot, ResetGrant,
+    ResetKind, UsageSnapshot, UsageWindow,
 };
 pub mod codex;
 mod login_store;

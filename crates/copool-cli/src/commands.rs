@@ -384,7 +384,7 @@ async fn greet(
             return Err("Account not found".to_owned());
         };
         if copool_core::hello_started(pool, card, third_party, now) {
-            return Ok(Some(match render::usage(card, remaining(app), now) {
+            return Ok(Some(match render::usage(pool, card, remaining(app), now) {
                 Some(usage) => format!("Its usage shows them started: {usage}"),
                 None => "Its usage shows them started.".into(),
             }));
