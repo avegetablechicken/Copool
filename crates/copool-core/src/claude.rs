@@ -2368,8 +2368,8 @@ impl Application {
         }
         let expired = expires_at(&account.document) != 0
             && expires_at(&account.document) <= (now_unix_seconds() + 60) * 1000;
-        let (status, body) = if expired {
-            (401, Value::Null)
+        let response = if expired {
+            api::HelloResponse::new(401, Value::Null)
         } else {
             let token = text(&account.document["accessToken"]).unwrap_or_default();
             let proxy = self.account_proxy(&account.proxy_url)?;
@@ -2378,17 +2378,72 @@ impl Application {
                 .hello(&self.claude_messages_url(), &token, &uuid, &proxy)
                 .await?
         };
-        match status {
-            200..=299 => Ok(Hello::Said),
+        match response.status {
+            200..=299 => {
+                if !response.limits.is_empty() {
+                    self.record_claude_hello_limits(id, response.limits).await;
+                }
+                Ok(Hello::Said)
+            }
             401 => Ok(Hello::Expired(SIGN_IN_EXPIRED.into())),
-            _ => {
-                let message = body["error"]["message"].as_str().unwrap_or_default();
+            status => {
+                let message = response.body["error"]["message"]
+                    .as_str()
+                    .unwrap_or_default();
                 Err(
                     format!("Claude message request failed: HTTP {status} {message}")
                         .trim()
                         .to_owned(),
                 )
             }
+        }
+    }
+    /// Applies unified rate-limit windows from `/v1/messages` headers right
+    /// after a successful hi so the GUI and CLI reflect the started 5h window
+    /// immediately without waiting for `/api/oauth/usage`.
+    async fn record_claude_hello_limits(&self, id: &str, limits: api::HelloLimits) {
+        let now = now_unix_seconds();
+        let saved = {
+            let _lock = self.claude.logins.store.lock().await;
+            let Ok(mut store) = self.claude_load() else {
+                return;
+            };
+            let Some(target) = store.accounts.iter_mut().find(|a| a.id == id) else {
+                return;
+            };
+            match target.usage.as_mut() {
+                Some(usage) => {
+                    if let Some(five_hour) = limits.five_hour {
+                        usage.five_hour = Some(five_hour);
+                    }
+                    if let Some(one_week) = limits.one_week {
+                        usage.one_week = Some(one_week);
+                    }
+                    usage.fetched_at = now;
+                }
+                None => {
+                    target.usage = Some(UsageSnapshot {
+                        remaining_reset_count: None,
+                        resets_last_confirmed_at: None,
+                        reset_expiries: Vec::new(),
+                        reset_grants: Vec::new(),
+                        fetched_at: now,
+                        plan_type: plan(&target.document),
+                        five_hour: limits.five_hour,
+                        one_week: limits.one_week,
+                        one_month: None,
+                        credits: None,
+                        third_party_five_hour: None,
+                        third_party_one_week: None,
+                        fable_one_week: None,
+                    });
+                }
+            }
+            target.updated_at = now;
+            self.claude_save(&store).is_ok()
+        };
+        if saved {
+            self.publish();
         }
     }
 }

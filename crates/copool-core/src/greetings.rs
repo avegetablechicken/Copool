@@ -404,6 +404,15 @@ impl Application {
         if !wait {
             return Ok(GreetingWait::NotStarted);
         }
+        if let Some(card) = self
+            .accounts(pool)
+            .await?
+            .into_iter()
+            .find(|a| a.id == id)
+            .filter(|card| hello_started(pool, card, third_party, Utc::now().timestamp()))
+        {
+            return Ok(GreetingWait::Started(Box::new(card)));
+        }
         on_waiting();
         self.wait_for_greeting(pool, id, third_party, false, on_refresh_error, cancel)
             .await
@@ -449,6 +458,11 @@ impl Application {
                 Ok(None)
             }
         };
+        // A greeting whose reply already reported the started window (e.g.
+        // Claude's `/v1/messages` rate-limit headers) needs no usage poll.
+        if let Some(card) = check_started().await? {
+            return Ok(GreetingWait::Started(Box::new(card)));
+        }
         for at in GREETING_LOOKS {
             let due = replied + std::time::Duration::from_secs(at);
             while tokio::time::Instant::now() < due {

@@ -2782,7 +2782,7 @@ pub(super) struct Fake {
     refresh_error: Mutex<Option<String>>,
     /// The next token response, instead of the usual one.
     refresh_response: Mutex<Option<Value>>,
-    hellos: Mutex<Vec<(u16, Value)>>,
+    hellos: Mutex<Vec<api::HelloResponse>>,
     hello_requests: Mutex<Vec<(String, String)>>,
     hello_urls: Mutex<Vec<String>>,
     hello_accounts: Mutex<Vec<String>>,
@@ -2893,7 +2893,7 @@ impl Network for Fake {
         token: &'a str,
         account: &'a str,
         proxy: &'a str,
-    ) -> Response<'a, (u16, Value)> {
+    ) -> Response<'a, api::HelloResponse> {
         Box::pin(async move {
             self.hello_urls.lock().unwrap().push(url.into());
             self.hello_accounts.lock().unwrap().push(account.into());
@@ -2903,7 +2903,7 @@ impl Network for Fake {
                 .push((token.into(), proxy.into()));
             let mut queued = self.hellos.lock().unwrap();
             Ok(if queued.is_empty() {
-                (200, Value::Null)
+                api::HelloResponse::new(200, Value::Null)
             } else {
                 queued.remove(0)
             })
@@ -4136,14 +4136,30 @@ async fn a_hi_is_said_as_claude_code_in_a_terminal_session() {
                 .unwrap();
             let body: Value = serde_json::from_slice(&body).unwrap();
             *recorder.lock().unwrap() = Some((headers, body));
-            Json(json!({"type": "message"}))
+            (
+                [
+                    ("anthropic-ratelimit-unified-5h-reset", "1797620400"),
+                    ("anthropic-ratelimit-unified-5h-utilization", "0.02"),
+                    ("anthropic-ratelimit-unified-7d-reset", "1797714000"),
+                    ("anthropic-ratelimit-unified-7d-utilization", "0.9"),
+                ],
+                Json(json!({"type": "message"})),
+            )
         }
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let (status, _) = Http.hello(&url, "token", "acct-alice", "").await.unwrap();
-    assert_eq!(status, 200);
+    let response = Http.hello(&url, "token", "acct-alice", "").await.unwrap();
+    assert_eq!(response.status, 200);
+    let five_hour = response.limits.five_hour.unwrap();
+    assert_eq!(five_hour.reset_at, Some(1797620400));
+    assert_eq!(five_hour.used_percent, 2.0);
+    assert_eq!(five_hour.window_seconds, 18000);
+    let one_week = response.limits.one_week.unwrap();
+    assert_eq!(one_week.reset_at, Some(1797714000));
+    assert_eq!(one_week.used_percent, 90.0);
+    assert_eq!(one_week.window_seconds, 604800);
     let (headers, body) = seen.lock().unwrap().take().unwrap();
     let header = |name: &str| headers.get(name).unwrap().to_str().unwrap().to_owned();
     assert_eq!(header("user-agent"), usage_user_agent().await);
@@ -4279,7 +4295,10 @@ async fn saying_hi_goes_through_the_account_proxy_and_then_shows_the_usage() {
 
     // A login Claude does not accept is renewed and says hi again.
     fake.hello_requests.lock().unwrap().clear();
-    fake.hellos.lock().unwrap().push((401, Value::Null));
+    fake.hellos
+        .lock()
+        .unwrap()
+        .push(api::HelloResponse::new(401, Value::Null));
     fake.usage.lock().unwrap().push((401, Value::Null));
     app.say_hi(Pool::Claude, &id).await.unwrap();
     let tokens: Vec<String> = fake
@@ -4293,15 +4312,70 @@ async fn saying_hi_goes_through_the_account_proxy_and_then_shows_the_usage() {
 
     // Other failures are reported without retrying.
     fake.hello_requests.lock().unwrap().clear();
-    fake.hellos
-        .lock()
-        .unwrap()
-        .push((529, json!({"error": {"message": "Overloaded"}})));
+    fake.hellos.lock().unwrap().push(api::HelloResponse::new(
+        529,
+        json!({"error": {"message": "Overloaded"}}),
+    ));
     assert_eq!(
         app.say_hi(Pool::Claude, &id).await.unwrap_err(),
         "Claude message request failed: HTTP 529 Overloaded"
     );
     assert_eq!(fake.hello_requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn claude_hello_records_ratelimit_headers_and_skips_usage_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, location, fake) = app(&dir).await;
+    sign_in(&location, "alice", LATER);
+    app.claude_import_current().await.unwrap();
+    let id = app.claude_load().unwrap().accounts.remove(0).id;
+    let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let notified = changes.clone();
+    app.on_change(Arc::new(move || {
+        notified.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
+    let future_reset = now_unix_seconds() + 18_000;
+    fake.hellos.lock().unwrap().push(api::HelloResponse {
+        status: 200,
+        body: json!({"type": "message"}),
+        limits: api::HelloLimits {
+            five_hour: Some(crate::models::UsageWindow {
+                clock_offset_seconds: Some(0),
+                used_percent: 1.0,
+                window_seconds: 18_000,
+                reset_at: Some(future_reset),
+            }),
+            one_week: Some(crate::models::UsageWindow {
+                clock_offset_seconds: Some(0),
+                used_percent: 42.0,
+                window_seconds: 604_800,
+                reset_at: Some(future_reset + 86_400),
+            }),
+        },
+    });
+    let usages_before = fake.usage_tokens.lock().unwrap().len();
+    app.say_hi(Pool::Claude, &id).await.unwrap();
+    assert!(changes.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    let waited = app
+        .wait_for_greeting(Pool::Claude, &id, None, false, |_| {}, None)
+        .await
+        .unwrap();
+    let crate::GreetingWait::Started(card) = waited else {
+        panic!("expected greeting wait to finish immediately from hello headers");
+    };
+    let usage = card.usage.as_ref().unwrap();
+    assert_eq!(
+        usage.five_hour.as_ref().unwrap().reset_at,
+        Some(future_reset)
+    );
+    assert_eq!(usage.five_hour.as_ref().unwrap().used_percent, 1.0);
+    assert_eq!(usage.one_week.as_ref().unwrap().used_percent, 42.0);
+    assert_eq!(
+        fake.usage_tokens.lock().unwrap().len(),
+        usages_before,
+        "no /api/oauth/usage request needed once hello headers confirmed the window"
+    );
 }
 
 #[tokio::test]
