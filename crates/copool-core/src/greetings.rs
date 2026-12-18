@@ -496,13 +496,36 @@ impl Application {
                                 // Usage can lag a greeting by minutes. Refresh without sending another hi.
                                 if result.is_ok() {
                                     tokio::spawn(async move {
-                                    for delay in [0, 10, 20, 60, 90] {
-                                        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-                                        let _ = app.refresh_usage(pool, &id).await;
-                                        let cards = app.accounts(pool).await;
-                                        if cards.is_ok_and(|cards| cards.iter().any(|a| a.id == id
-                                            && windows_started(pool, a, chrono::Utc::now().timestamp()))) { break; }
-                                    }
+                                        let _hi_waiting = app.begin_hi_received(&id);
+                                        let started = || async {
+                                            app.accounts(pool).await.is_ok_and(|cards| {
+                                                cards.iter().any(|a| {
+                                                    a.id == id
+                                                        && windows_started(
+                                                            pool,
+                                                            a,
+                                                            chrono::Utc::now().timestamp(),
+                                                        )
+                                                })
+                                            })
+                                        };
+                                        for delay in [0, 10, 20, 60, 90] {
+                                            let due = tokio::time::Instant::now()
+                                                + std::time::Duration::from_secs(delay);
+                                            while tokio::time::Instant::now() < due {
+                                                if started().await {
+                                                    return;
+                                                }
+                                                let step = (tokio::time::Instant::now()
+                                                    + std::time::Duration::from_secs(1))
+                                                .min(due);
+                                                tokio::time::sleep_until(step).await;
+                                            }
+                                            let _ = app.refresh_usage(pool, &id).await;
+                                            if started().await {
+                                                return;
+                                            }
+                                        }
                                     });
                                 }
                                 key
