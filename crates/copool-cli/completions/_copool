@@ -33,25 +33,28 @@ _copool_pool_word() {
   done
 }
 
-# The pool's accounts and providers by id, described as `copool accounts`
-# lists them; for a greeting, which one card says, a provider's accounts
-# too, as <provider id>#<n>.
+# The pool's accounts and providers by email or name, described as
+# `copool accounts` lists them; for a greeting, which one card says, a
+# provider's accounts too, as <provider>#<n>.
 _copool_accounts() {
   local cards=0
   [[ $words[1] == greet ]] && cards=1
-  local pool=$(_copool_pool_word) line name id
+  local pool=$(_copool_pool_word) line header target key
   [[ -n $pool ]] || return 1
   local -a accounts
   for line in ${(f)"$(_call_program accounts ${(q)_copool_command} accounts ${(q)pool} 2>/dev/null)"}; do
     case $line in
-      ('    id: '*)
-        id=${${line#    id: }//:/\\:}
-        [[ -n $name ]] && accounts+=("$id:$name") ;;
       ('    #'[0-9]*)
         local card=${line#    }
-        (( cards )) && [[ -n $id ]] &&
-          accounts+=("$id${card%% *}:${name%%  \[*} ${card%% *}  ${card#* }") ;;
-      ([\ *]\ [^\ ]*) name=${line[3,-1]} id= ;;
+        (( cards )) && [[ -n $key ]] &&
+          accounts+=("$key${card%% *}:$target ${card%% *}  ${card#* }") ;;
+      ([\ *]\ [^\ ]*)
+        header=${line[3,-1]}
+        target=${header%%  \[*}
+        key=$target
+        [[ $target == *' <'*'>' ]] && key=${${target##*<}%>}
+        key=${key//:/\\:}
+        accounts+=("$key:$header") ;;
     esac
   done
   _describe -t accounts account accounts "$@"

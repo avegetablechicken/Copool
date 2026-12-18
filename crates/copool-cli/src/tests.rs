@@ -266,9 +266,10 @@ fn lists_accounts_with_their_usage() {
     );
     assert_eq!(
         text,
-        "* Alice <alice@example.com>\n    id: claude-1\n    5h 75% left, resets in 2h 5m\n  \
-         bob@example.com\n    id: claude-2\n    waiting for a first refresh (`copool accounts claude --refresh`)\n"
+        "* Alice <alice@example.com>\n    5h 75% left, resets in 2h 5m\n  \
+         bob@example.com\n    waiting for a first refresh (`copool accounts claude --refresh`)\n"
     );
+    assert!(!text.contains("id:"), "{text}");
     assert!(render::accounts(Pool::Grok, &[], true, 0).contains("copool login grok"));
 }
 
@@ -310,7 +311,13 @@ fn a_provider_is_listed_and_switched_to_by_its_configuration() {
     // Upstream accounts are not what a switch names.
     assert!(target("upstream-a").is_err());
     let text = render::accounts(Pool::Codex, &entries, true, 0);
-    assert!(text.contains("* Team Gateway  [Sub2api, 2 accounts]\n    id: gw\n    #1 unavailable\n    #2 no usage yet\n"), "{text}");
+    assert!(
+        text.contains(
+            "* Team Gateway  [Sub2api, 2 accounts]\n    #1 unavailable\n    #2 no usage yet\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("id:"), "{text}");
     assert!(!text.contains("upstream-"), "{text}");
 }
 

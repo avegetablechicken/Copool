@@ -306,9 +306,9 @@ fn problem(pool: Pool, account: &AccountSummary) -> Option<String> {
 }
 
 /// The pool's entries, one block each, the one in use marked with `*`: an
-/// account with its plan, id and usage; a provider by its configuration's
-/// name and id, with each of its upstream accounts' usage, numbered rather
-/// than named, for a switch takes the provider, not one of them.
+/// account with its plan and usage; a provider by its configuration's name,
+/// with each of its upstream accounts' usage, numbered rather than named, for
+/// a switch takes the provider, not one of them.
 pub(crate) fn accounts(pool: Pool, entries: &[Entry], remaining: bool, now: i64) -> String {
     let mut out = String::new();
     if entries.is_empty() {
@@ -331,7 +331,6 @@ pub(crate) fn accounts(pool: Pool, entries: &[Entry], remaining: bool, now: i64)
                 kind_label(kind),
                 count(entry.cards.len(), "account")
             );
-            let _ = writeln!(out, "    id: {}", entry.id);
             for (n, card) in entry.cards.iter().enumerate() {
                 let mut line = vec![];
                 if let Some(tag) = &card.tags.tag {
@@ -360,7 +359,6 @@ pub(crate) fn accounts(pool: Pool, entries: &[Entry], remaining: bool, now: i64)
             let _ = write!(out, "  [{}]", tags.join(", "));
         }
         out.push('\n');
-        let _ = writeln!(out, "    id: {}", account.id);
         if let Some(usage) = usage_with_updated(pool, account, remaining, now) {
             let _ = writeln!(out, "    {usage}");
         }
