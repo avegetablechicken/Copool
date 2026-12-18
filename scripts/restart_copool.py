@@ -136,6 +136,33 @@ def stop(pids, force):
             pass
 
 
+def plugin_scope(scope):
+    """The bundle's PlugIns directory on macOS (e.g. WidgetKit extensions), if present."""
+    if not MACOS:
+        return None
+    plugins = scope.parent / 'PlugIns'
+    return plugins if plugins.is_dir() else None
+
+
+def stop_plugins(plugins, pids, timeout):
+    """Stop stale extension processes without blocking on freshly respawned ones."""
+    if not pids:
+        return
+    stale = set(pids)
+    stop(pids, force=False)
+    deadline = time.monotonic() + timeout
+    left = [pid for pid in running(plugins) if pid in stale]
+    while left and time.monotonic() < deadline:
+        time.sleep(0.2)
+        left = [pid for pid in running(plugins) if pid in stale]
+    if left:
+        print(f'Plug-ins still running after {timeout:g}s, killing: {", ".join(map(str, left))}', flush=True)
+        stop(left, force=True)
+        deadline = time.monotonic() + 2
+        while [pid for pid in running(plugins) if pid in stale] and time.monotonic() < deadline:
+            time.sleep(0.2)
+
+
 def wait(scope, until, timeout):
     """Waits until `until(pids)` holds for the processes in scope; returns them."""
     deadline = time.monotonic() + timeout
@@ -222,7 +249,11 @@ def main():
         args.install = args.install or default_build()
     scope, command = target(args.app)
     pids = running(scope)
+    plugins = plugin_scope(scope)
+    plugin_pids = running(plugins) if plugins is not None else []
     print(f'Running from {scope}: {", ".join(map(str, pids)) or "none"}', flush=True)
+    if plugins is not None:
+        print(f'Running plug-ins from {plugins}: {", ".join(map(str, plugin_pids)) or "none"}', flush=True)
     environment = None if MACOS or WINDOWS else session_environment(pids)
     if environment is not None:
         shown = ', '.join(f'{key}={environment[key]}' for key in ('DISPLAY', 'WAYLAND_DISPLAY') if environment.get(key))
@@ -242,6 +273,8 @@ def main():
             stop(left, force=True)
             if wait(scope, lambda pids: not pids, 5):
                 raise SystemExit('Copool did not stop; not starting another.')
+    if plugins is not None and plugin_pids:
+        stop_plugins(plugins, plugin_pids, min(args.timeout, 5))
     start(command, environment)
     started = wait(scope, bool, args.timeout)
     if not started:

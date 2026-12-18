@@ -1,4 +1,6 @@
 """Exercise restart_copool.py session environment handling without touching live processes."""
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -56,6 +58,51 @@ class RestartSessionEnvironmentTests(unittest.TestCase):
         with patch.dict(restart_copool.os.environ, {'SSH_TTY': '/dev/pts/1'}, clear=True):
             with self.assertRaises(SystemExit):
                 restart_copool.session_environment([])
+
+
+class RestartMacOSPluginsTests(unittest.TestCase):
+    def test_plugin_scope_finds_bundle_plugins_on_macos_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            macos_dir = Path(root) / 'Copool.app' / 'Contents' / 'MacOS'
+            plugins_dir = Path(root) / 'Copool.app' / 'Contents' / 'PlugIns'
+            macos_dir.mkdir(parents=True)
+            with patch.object(restart_copool, 'MACOS', True):
+                self.assertIsNone(restart_copool.plugin_scope(macos_dir))
+            plugins_dir.mkdir()
+            with patch.object(restart_copool, 'MACOS', True):
+                self.assertEqual(restart_copool.plugin_scope(macos_dir), plugins_dir)
+            with patch.object(restart_copool, 'MACOS', False):
+                self.assertIsNone(restart_copool.plugin_scope(macos_dir))
+
+    def test_stop_plugins_ignores_freshly_respawned_extension_pids(self):
+        plugins = Path('/Applications/Copool.app/Contents/PlugIns')
+        with (
+            patch.object(restart_copool, 'stop') as stop_mock,
+            patch.object(restart_copool, 'running', return_value=[99999]),
+            patch.object(restart_copool.time, 'sleep'),
+        ):
+            restart_copool.stop_plugins(plugins, [35705], timeout=1)
+
+        stop_mock.assert_called_once_with([35705], force=False)
+
+    def test_stop_plugins_forces_kill_when_stale_pid_persists(self):
+        plugins = Path('/Applications/Copool.app/Contents/PlugIns')
+        ticks = iter([0.0, 0.5, 1.5, 2.0, 5.0])
+        with (
+            patch.object(restart_copool, 'stop') as stop_mock,
+            patch.object(restart_copool, 'running', side_effect=[[35705], [35705], []]),
+            patch.object(restart_copool.time, 'monotonic', side_effect=lambda: next(ticks)),
+            patch.object(restart_copool.time, 'sleep'),
+        ):
+            restart_copool.stop_plugins(plugins, [35705], timeout=1)
+
+        self.assertEqual(
+            stop_mock.call_args_list,
+            [
+                (([35705],), {'force': False}),
+                (([35705],), {'force': True}),
+            ],
+        )
 
 
 if __name__ == '__main__':
